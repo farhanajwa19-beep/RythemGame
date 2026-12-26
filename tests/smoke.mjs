@@ -56,3 +56,25 @@ for(const id of ['#files','#single']){
 }
 assert.equal(run('songs.length'),5)
 console.log('PASS: both file picker handlers accept untyped audio with a mocked decoder')
+// A tap 220 ms early should be graded rather than ending a Normal run.
+// A halfway release earns Great. A later full hold must still earn full credit.
+await run("prepare(cur)")
+run(`close();records={};ctx.currentTime=0;cache.chart.charts.Normal=[
+ {t:2,l:0,d:0,s:''},{t:3,l:1,d:1,s:''},{t:5,l:2,d:1,s:''}
+]`)
+await run('start()')
+const tapAt=(time,l)=>{
+ run('ctx.currentTime='+time);frame()
+ listeners.pointerdown({button:0,preventDefault:noop,pointerId:8,clientX:65+130*l,clientY:400})
+}
+tapAt(1.78,0)
+tapAt(3,1)
+run('ctx.currentTime=3.5')
+listeners.pointerup({pointerId:8,clientY:400})
+tapAt(5,2)
+run('ctx.currentTime=6');frame()
+run('pause()')
+assert.equal(run('rec().hits'),3)
+assert.equal(run('rec().tries'),1)
+console.log('PASS: early tap, halfway release, full hold continued')
+assert.equal(run('rec().score'),750000)

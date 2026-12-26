@@ -3,6 +3,18 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   const g=canvas.getContext('2d'), length=Math.min(buffer.duration,300)
   if(!notes.length) throw Error('No beats detected')
   const shift=offset/1000, windowSec=difficulty==='Easy' ? .195:difficulty==='Normal' ? .18:.15
+  // A near-early tap in the right lane can score Good. Late misses stay strict.
+  const earlySec=windowSec+.067
+  const gaps=new Float32Array(notes.length).fill(Infinity)
+  const last=[-1,-1,-1]
+  notes.forEach(({t,l},i)=>{
+    const j=last[l]
+    if(j>=0){
+      const gap=t-notes[j].t-notes[j].d
+      gaps[j]=Math.min(gaps[j],gap);gaps[i]=Math.min(gaps[i],gap)
+    }
+    last[l]=i
+  })
   const touch=matchMedia('(pointer: coarse)').matches
   const tint=['#4aeaff','#ae95ff','#ff82c9'], dark=['#0066d4','#7331d6','#d61c75']
   const abort=new AbortController(), bind=(el,n,f)=>el.addEventListener(n,f,{signal:abort.signal})
@@ -44,8 +56,8 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     if(ended||paused)return
     position=Math.max(0,Math.min(length-.001,time()))
     paused=true;silence();cancelAnimationFrame(frame)
-    // A system interruption cancels touch pointers. Credit outstanding holds.
-    for(const i of pressed.values()) if(!notes[i.index].s) hit(i)
+    // A system interruption cancels touch pointers. Grade interrupted holds by duration.
+    for(const i of pressed.values()) if(!notes[i.index].s) release(i)
     pressed.clear()
     onProgress(snapshot())
   }
@@ -78,9 +90,15 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     draw(judge(),true);scratch()
     timer=setTimeout(()=>{stop();onEnd(result)},475)
   }
-  function hit({index,delta}){
+  function release(ev){
+    const n=notes[ev.index]
+    const fraction=(judge()-n.t)/n.d
+    const full=judge()>=n.t+n.d-Math.min(.095*rate(),n.d*.15)
+    hit(ev,full?0:fraction>=.35?2:3)
+  }
+  function hit({index,delta},minimumGrade=0){
     done[index]=1
-    const a=Math.abs(delta), grade=a<=.035?0:a<=.065?1:a<=.1?2:3
+    const a=Math.abs(delta), grade=Math.max(minimumGrade,a<=.04?0:a<=.078?1:a<=.125?2:3)
     const points=[1,.95,.75,.5][grade]
     sum+=points;earned+=points;hits++
     score=roundBase+Math.round(earned*1e6/notes.length)
@@ -95,7 +113,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     const now=judge()
     for(let j=first;j<notes.length;j++){
       const n=notes[j], delta=(now-n.t)/rate()
-      if(delta < -windowSec)break
+      if(delta < -earlySec)break
       if(done[j]||n.l!==l||delta>windowSec)continue
       for(const ev of pressed.values())if(ev.index===j)return fail('Wrong tap',l)
       const ev={index:j,delta,y}
@@ -117,8 +135,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     pressed.delete(id)
     const n=notes[ev.index]
     if(n.s)return fail('Swipe up',n.l)
-    if(judge()<n.t+n.d-.115*rate())return fail('Released early',n.l)
-    hit(ev)
+    release(ev)
   }
   canvas.style.touchAction='none'
   bind(canvas,'contextmenu',e=>e.preventDefault())
@@ -230,7 +247,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       quad(-.105,-.08,z,z+.063,'#6deaffab')
       quad(3.08,3.105,z,z+.063,'#c19affab')
     }
-    const span=1.48, project=t=>Math.max(0,1-(t-now)/span)
+    const span=difficulty==="Expert"?1.28:difficulty==="Hard"?1.36:1.48, project=t=>Math.max(0,1-(t-now)/span)
     const phase=((now/span*6)%1+1)%1
     for(let i=0;i<8;i++){
       const z=(i+phase)/6
@@ -252,10 +269,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       const z=d?Math.min(1,project(t)):project(t)
       const x=X(l+.5,z), y=Y(z), width=w*.312*(.235+.765*z)
       // Leave a visible gap between notes in a fast same-lane run.
-      let height=zoom*.304*(.24+.76*z)
-      for(let k=j+1;k<notes.length&&notes[k].t-t<.48;k++){
-        if(notes[k].l===l){height=Math.min(height,(notes[k].t-t)*h*.607/span*.91);break}
-      }
+      const height=Math.min(zoom*.304*(.24+.76*z),gaps[j]*h*.607/span*.86)
       g.globalAlpha=Math.min(1,z*9)
       if(d){
         const top=project(t+d)
