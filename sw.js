@@ -1,6 +1,7 @@
-const cacheName='beatflow-v1'
+const cacheName='beatflow-v2'
 const urls=['./','./index.html','./style.css','./app.js','./analysis.js','./game.js','./worker.js','./sky.webp','./demo.mp3','./icon.png','./icon.svg','./manifest.webmanifest']
-self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(urls))))
+self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(urls.map(url=>new Request(url,{cache:"reload"}))))))
+self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))
 self.addEventListener('activate',e=>e.waitUntil((async()=>{
  for(const key of await caches.keys())if(key.startsWith('beatflow-')&&key!==cacheName)await caches.delete(key)
  await self.clients.claim()

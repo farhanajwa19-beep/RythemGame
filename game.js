@@ -2,11 +2,12 @@
 export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgress=()=>{}}){
   const g=canvas.getContext('2d'), length=Math.min(buffer.duration,300)
   if(!notes.length) throw Error('No beats detected')
-  const shift=offset/1000, windowSec=.145
+  const shift=offset/1000, windowSec=difficulty==='Easy' ? .195:difficulty==='Normal' ? .18:.15
   const touch=matchMedia('(pointer: coarse)').matches
   const tint=['#4aeaff','#cf88ff','#ff79ac'], dark=['#0066d4','#7331d6','#d61c75']
   const abort=new AbortController(), bind=(el,n,f)=>el.addEventListener(n,f,{signal:abort.signal})
   const pressed=new Map(), done=new Uint8Array(notes.length)
+  let visualClock,prevStamp,roadRound=-1
   let w,h,ratio,frame,timer,source,queued,start,position=0,round=0,first=0
   let score=0,hits=0,sum=0,earned=0,lastSave=-Infinity,paused=false,ended=false
   let recent=-2,lane=-1,label='',feedback='',flash=0,stars=0
@@ -19,7 +20,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     crowns:Math.max(0,Math.min(round-1,3)),progress:Math.min(1,Math.max(0,time()/length)),reason
   })
   function resize(){
-    ratio=Math.min(1.6,devicePixelRatio||1)
+    ratio=Math.min(1.25,devicePixelRatio||1)
     w=canvas.clientWidth;h=canvas.clientHeight
     canvas.width=w*ratio;canvas.height=h*ratio;g.setTransform(ratio,0,0,ratio,0,0)
   }
@@ -135,7 +136,18 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     if(l>=0&&!e.repeat){down(e.code,l,100);move(e.code,0)}
   })
   bind(window,'keyup',e=>up(e.code))
-  function tick(){
+  // Audio clocks can update in blocks. Interpolate video between readings,
+  // correcting drift slowly, but resync immediately across pauses and loops.
+  function displayTime(stamp){
+    const target=judge(), elapsed=(stamp-prevStamp)/1000
+    prevStamp=stamp
+    const estimate=visualClock+elapsed*rate()
+    const drift=target-estimate
+    visualClock=Number.isFinite(estimate)&&elapsed>0&&elapsed<.1&&Math.abs(drift)<.06
+      ? estimate+drift*Math.min(.12,elapsed*5) : target
+    return visualClock
+  }
+  function tick(stamp){
     if(ended||paused)return
     const now=judge(), speed=rate()
     if(!queued&&finishAt()-ctx.currentTime<.8)queued=schedule(round+1,Math.max(ctx.currentTime,finishAt()))
@@ -164,10 +176,10 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     if(ctx.currentTime-lastSave>=.5){
       lastSave=ctx.currentTime;onProgress(snapshot())
     }
-    draw(judge(),false)
+    draw(displayTime(stamp),false)
     frame=requestAnimationFrame(tick)
   }
-  const X=(i,z)=>w/2+(i-1.5)*w/3*(.24+.76*z)
+  const X=(i,z)=>w/2+(i-1.5)*w/3*(.60+.40*z)
   const Y=z=>h*(.205+.607*z)
   function quad(a,b,c,d,color){
     g.fillStyle=color;g.beginPath();g.moveTo(X(a,c),Y(c));g.lineTo(X(b,c),Y(c))
@@ -178,18 +190,19 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   }
   function draw(now,failed){
     const age=ctx.currentTime-recent, ui=Math.min(w/390,h/780,1.4)
-    const horizon=Y(0), line=Y(1), zoom=Math.min(w,h*.65)
+    const line=Y(1), zoom=Math.min(w,h*.52)
     g.clearRect(0,0,w,h)
-    g.fillStyle='rgba(4,5,23,.70)';g.fillRect(0,0,w,h)
-    const glow=g.createRadialGradient(w/2,horizon,0,w/2,horizon,w*.75)
-    glow.addColorStop(0,round%2?'#f179ab':'#73dcff')
-    glow.addColorStop(.13,'#723ce6aa');glow.addColorStop(1,'#39147700')
-    g.fillStyle=glow;g.fillRect(0,0,w,h)
+    if(roadRound!==round){
+      roadRound=round
+      canvas.style.background='radial-gradient(ellipse at 50% 20%, '+(round%2?'#f179abbb':'#73dcffbb')+', #723ce655 13%, transparent 56%),rgba(4,5,23,.68)'
+    }
     quad(0,3,0,1.34,'#090825db')
     for(let i=0;i<4;i++)quad(i-.005,i+.005,0,1.34,i===0||i===3?'#69e6ff':'#aba4fa66')
-    for(let i=0;i<9;i++){
-      const z=((i+(now%1+1)%1)/8)**2
-      quad(0,3,z,z+.002,'#ac97ff29')
+    const span=1.48, project=t=>Math.max(0,1-(t-now)/span)
+    const phase=((now/span*6)%1+1)%1
+    for(let i=0;i<8;i++){
+      const z=(i+phase)/6
+      quad(0,3,z,z+.002,'#ac97ff24')
     }
     for(let i=0;i<3;i++){
       const active=failed&&i===lane
@@ -198,14 +211,19 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       if(!touch)text(['D','F','J'][i],X(i+.5,1),line+5*ui,14*ui,'#ebeeff96')
     }
     g.fillStyle='#ffffffb5';g.fillRect(0,line-1,w,2)
-    const span=1.65, project=t=>Math.max(0,1-(t-now)/span)**2
     let end=first
     while(end<notes.length&&notes[end].t<=now+span)end++
     for(let j=end-1;j>=first;j--){
       if(done[j])continue
       const {l,t,d,s}=notes[j]
       const z=d?Math.min(1,project(t)):project(t)
-      const x=X(l+.5,z), y=Y(z), width=w*.294*(.24+.76*z), height=zoom*.094*(.28+.72*z)
+      const x=X(l+.5,z), y=Y(z), width=w*.312*(.60+.40*z)
+      // Leave a visible gap between notes in a fast same-lane run.
+      let height=zoom*.292*(.57+.43*z)
+      for(let k=j+1;k<notes.length&&notes[k].t-t<.48;k++){
+        if(notes[k].l===l){height=Math.min(height,(notes[k].t-t)*h*.607/span*.91);break}
+      }
+      g.globalAlpha=Math.min(1,z*9)
       if(d){
         const top=project(t+d)
         quad(l+.22,l+.78,top,z,tint[l]+'8d')
@@ -214,12 +232,13 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       const fill=g.createLinearGradient(0,y-height/2,0,y+height/2)
       fill.addColorStop(0,'#ffffff');fill.addColorStop(.18,tint[l]);fill.addColorStop(1,dark[l])
       g.fillStyle=fill;g.strokeStyle=tint[l];g.lineWidth=2
-      g.beginPath();g.roundRect(x-width/2,y-height/2,width,height,height*.22);g.fill();g.stroke()
-      if(s)text('↑',x,y+height*.29,height*.9,'#fff')
+      g.beginPath();g.roundRect(x-width/2,y-height/2,width,height,Math.min(15,height*.15));g.fill();g.stroke()
+      if(s)text('↑',x,y+height*.17,height*.52,'#fff')
       else {
-        g.fillStyle='#ffffffdb';g.fillRect(x-width*.19,y-height*.05,width*.38,height*.1)
+        g.fillStyle='#ffffffdb';g.fillRect(x-width*.19,y-2,width*.38,4)
       }
     }
+    g.globalAlpha=1
     if(age<.31){
       g.globalAlpha=failed?1:Math.min(1,2-age*6)
       text(label,w/2,line-h*.115-age*35,24*ui,feedback)
