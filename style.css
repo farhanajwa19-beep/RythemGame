@@ -41,3 +41,7 @@ dialog{border:1px solid #ffffff25;border-radius:25px;padding:24px;background:#10
 #stage{background:var(--base) url(sky.webp) center/cover}
 [hidden]{display:none!important}
 #stage{--art-url:url(sky.webp)}
+
+.importBar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:-8px 0 9px}
+.importBar button{color:var(--ice);font-size:13px}
+#stage{max-width:560px;margin:auto}

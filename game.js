@@ -4,7 +4,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   if(!notes.length) throw Error('No beats detected')
   const shift=offset/1000, windowSec=difficulty==='Easy' ? .195:difficulty==='Normal' ? .18:.15
   const touch=matchMedia('(pointer: coarse)').matches
-  const tint=['#4aeaff','#cf88ff','#ff79ac'], dark=['#0066d4','#7331d6','#d61c75']
+  const tint=['#4aeaff','#ae95ff','#ff82c9'], dark=['#0066d4','#7331d6','#d61c75']
   const abort=new AbortController(), bind=(el,n,f)=>el.addEventListener(n,f,{signal:abort.signal})
   const pressed=new Map(), done=new Uint8Array(notes.length)
   let visualClock,prevStamp,roadRound=-1
@@ -179,11 +179,28 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     draw(displayTime(stamp),false)
     frame=requestAnimationFrame(tick)
   }
-  const X=(i,z)=>w/2+(i-1.5)*w/3*(.60+.40*z)
+  const X=(i,z)=>w/2+(i-1.5)*w/3*(.235+.765*z)
   const Y=z=>h*(.205+.607*z)
   function quad(a,b,c,d,color){
     g.fillStyle=color;g.beginPath();g.moveTo(X(a,c),Y(c));g.lineTo(X(b,c),Y(c))
     g.lineTo(X(b,d),Y(d));g.lineTo(X(a,d),Y(d));g.closePath();g.fill()
+  }
+  // The note edges follow the same vanishing point as the lane rails.
+  function tile(l,z,depth,inset,drop,fill,stroke){
+    const back=z-depth,front=z+depth
+    const a=l+inset,b=l+1-inset
+    const pts=[[X(a,back),Y(back)+drop],[X(b,back),Y(back)+drop],
+      [X(b,front),Y(front)+drop],[X(a,front),Y(front)+drop]]
+    const r=.105
+    g.beginPath()
+    for(let i=0;i<4;i++){
+      const [x,y]=pts[i],prev=pts[(i+3)%4],next=pts[(i+1)%4]
+      const px=x+(prev[0]-x)*r,py=y+(prev[1]-y)*r
+      if(i)g.lineTo(px,py);else g.moveTo(px,py)
+      g.quadraticCurveTo(x,y,x+(next[0]-x)*r,y+(next[1]-y)*r)
+    }
+    g.closePath();g.fillStyle=fill;g.fill()
+    if(stroke){g.strokeStyle=stroke;g.lineWidth=1.4;g.stroke()}
   }
   function text(str,x,y,size,color,align='center'){
     g.textAlign=align;g.font='800 '+size+'px system-ui,sans-serif';g.fillStyle=color;g.fillText(str,x,y)
@@ -196,8 +213,23 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       roadRound=round
       canvas.style.background='radial-gradient(ellipse at 50% 20%, '+(round%2?'#f179abbb':'#73dcffbb')+', #723ce655 13%, transparent 56%),rgba(4,5,23,.68)'
     }
-    quad(0,3,0,1.34,'#090825db')
-    for(let i=0;i<4;i++)quad(i-.005,i+.005,0,1.34,i===0||i===3?'#69e6ff':'#aba4fa66')
+    quad(0,3,0,1.34,'#060b23e8')
+    quad(1,2,0,1.34,'#8378ff12')
+    for(let i=0;i<4;i++){
+      const side=i===0||i===3, color=i<2?'#6deaff':'#c19aff'
+      if(side){
+        quad(i-.085,i+.085,0,1.34,color+'18')
+        quad(i-.028,i+.028,0,1.34,color+'54')
+      }
+      quad(i-.006,i+.006,0,1.34,side?color:'#b7c7ff66')
+    }
+    // Strips along the shoulders reinforce depth without accelerating notes.
+    const railPhase=(now/.37)%1
+    for(let i=0;i<5;i++){
+      const z=(i+railPhase)/4
+      quad(-.105,-.08,z,z+.063,'#6deaffab')
+      quad(3.08,3.105,z,z+.063,'#c19affab')
+    }
     const span=1.48, project=t=>Math.max(0,1-(t-now)/span)
     const phase=((now/span*6)%1+1)%1
     for(let i=0;i<8;i++){
@@ -210,16 +242,17 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       quad(i+.035,i+.965,.966,1.038,'#120833be')
       if(!touch)text(['D','F','J'][i],X(i+.5,1),line+5*ui,14*ui,'#ebeeff96')
     }
-    g.fillStyle='#ffffffb5';g.fillRect(0,line-1,w,2)
+    g.fillStyle='#76eaff33';g.fillRect(0,line-5,w,10)
+    g.fillStyle='#e8ffff';g.fillRect(0,line-1,w,2)
     let end=first
     while(end<notes.length&&notes[end].t<=now+span)end++
     for(let j=end-1;j>=first;j--){
       if(done[j])continue
       const {l,t,d,s}=notes[j]
       const z=d?Math.min(1,project(t)):project(t)
-      const x=X(l+.5,z), y=Y(z), width=w*.312*(.60+.40*z)
+      const x=X(l+.5,z), y=Y(z), width=w*.312*(.235+.765*z)
       // Leave a visible gap between notes in a fast same-lane run.
-      let height=zoom*.292*(.57+.43*z)
+      let height=zoom*.304*(.24+.76*z)
       for(let k=j+1;k<notes.length&&notes[k].t-t<.48;k++){
         if(notes[k].l===l){height=Math.min(height,(notes[k].t-t)*h*.607/span*.91);break}
       }
@@ -229,18 +262,26 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
         quad(l+.22,l+.78,top,z,tint[l]+'8d')
         quad(l+.47,l+.53,top,z,'#ffffffaa')
       }
+      const depth=height/(2*h*.607), bevel=height*.061
+      tile(l,z,depth,.028,bevel*1.7,'#03051abb')
+      tile(l,z,depth,.028,bevel,dark[l])
       const fill=g.createLinearGradient(0,y-height/2,0,y+height/2)
-      fill.addColorStop(0,'#ffffff');fill.addColorStop(.18,tint[l]);fill.addColorStop(1,dark[l])
-      g.fillStyle=fill;g.strokeStyle=tint[l];g.lineWidth=2
-      g.beginPath();g.roundRect(x-width/2,y-height/2,width,height,Math.min(15,height*.15));g.fill();g.stroke()
+      fill.addColorStop(0,tint[l]);fill.addColorStop(.58,dark[l]);fill.addColorStop(1,tint[l])
+      tile(l,z,depth,.028,0,fill,'#ffffffce')
+      tile(l,z,depth*.86,.095,0,'#111b531f','#ffffff47')
+      quad(l+.14,l+.86,z-depth*.87,z-depth*.82,'#ffffffad')
       if(s)text('↑',x,y+height*.17,height*.52,'#fff')
       else {
-        g.fillStyle='#ffffffdb';g.fillRect(x-width*.19,y-2,width*.38,4)
+        g.fillStyle='#ffffffec'
+        g.fillRect(x-width*.16,y-height*.022,width*.32,height*.044)
       }
     }
     g.globalAlpha=1
     if(age<.31){
       g.globalAlpha=failed?1:Math.min(1,2-age*6)
+      const ring=age/.31
+      g.beginPath();g.arc(X(lane+.5,1),line,zoom*(.07+ring*.17),0,Math.PI*2)
+      g.lineWidth=3*(1-ring);g.strokeStyle=feedback;g.stroke()
       text(label,w/2,line-h*.115-age*35,24*ui,feedback)
       for(let i=0;i<10;i++){
         g.fillStyle=feedback

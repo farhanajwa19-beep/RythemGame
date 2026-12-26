@@ -7,7 +7,14 @@ let frame,rect
 globalThis.requestAnimationFrame=f=>frame=f
 globalThis.cancelAnimationFrame=()=>{}
 const noop=()=>{}
-const g=new Proxy({roundRect:(x,y,w,h)=>{rect={y:y+h/2,w,h}}},{get:(o,k)=>o[k]||(()=>({addColorStop:noop}))})
+let points=[]
+const g=new Proxy({beginPath(){points=[]},quadraticCurveTo(x,y){points.push([x,y])},
+  stroke(){
+    if(points.length!==4||this.strokeStyle!=='#ffffffce')return
+    const [a,b,c,d]=points
+    rect={y:(a[1]+d[1])/2,w:(b[0]-a[0]+c[0]-d[0])/2,h:d[1]-a[1]}
+    assert.ok(c[0]-d[0]>b[0]-a[0])
+  }},{get:(o,k)=>o[k]||(()=>({addColorStop:noop}))})
 const canvas=Object.assign(new EventTarget(),{style:{},clientWidth:390,clientHeight:840,getContext:()=>g})
 const ctx={currentTime:0,createBufferSource:()=>({connect:a=>a,playbackRate:{},start:noop,stop:noop}),createGain:()=>({connect:noop,gain:{setValueAtTime:noop,linearRampToValueAtTime:noop}})}
 for(const fps of [60,90,120]){

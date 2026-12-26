@@ -78,6 +78,7 @@ function render(target=page){
 }
 function library(){
  main.innerHTML=`<div class="split"><h1>Library</h1>${btn('files',icon('plus')+' Import','')}</div>
+ <div class="importBar"><small>Choose audio from Files</small>${btn('single','Try audio picker','')}</div>
  <input type="search" id="search" placeholder="Search songs or artists" aria-label="Search songs or artists">
  <div class="split"><small>${songs.length} tracks · ${level}</small>${btn('fav',fav?'Show all':'Favorites','')}</div>
  <div id="list"></div><div class="card"><h2>Spotify checklist</h2><p>Import YourLibrary.json from your Spotify account export to check which audio files you still need. Titles are approximate matches. Spotify downloads can’t play here.</p>${btn('spotify','Import song list')}<div id="missing"></div></div>`
@@ -104,7 +105,7 @@ function stats(){
  })).join('')
 }
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.2</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.3</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Move right if your taps register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold long tiles to the end. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
@@ -121,14 +122,18 @@ async function identity(buffer){
 }
 async function ingest(file){
  cache=null
- const buffer=await audio().decodeAudioData(await file.arrayBuffer())
+ if(!file.size)throw Error('Empty file')
+ const bytes=await file.arrayBuffer()
+ let buffer
+ try{buffer=await audio().decodeAudioData(bytes)}
+ catch{throw Error('Cannot decode this file. Choose playable local audio.')}
  if(buffer.duration<2)throw Error('too short')
  const id=await identity(buffer)
  if(songs.some(s=>s.id===id)){skipped++;return}
  const parts=file.name.replace(/\.[^.]+$/,'').split(' - ')
  const artist=parts.length>1?parts.shift():'Local audio'
  const song={name:parts.join(' - '),id,artist,duration:buffer.duration}
- if(db)await io(['songs','audio'],o=>{o('songs').put(song,id);o('audio').put(file,id)},true)
+ if(db)await io(['songs','audio'],o=>{o('songs').put(song,id);o('audio').put(file.slice(0,file.size,file.type),id)},true)
  else song.file=file
  songs.push(song);added++
 }
@@ -138,7 +143,7 @@ async function drain(){
  while(queue.length&&!game&&!busy){
  const f=queue.shift();toast('Importing '+f.name+' · '+queue.length+' left')
  try{await ingest(f)}catch(e){errors.push(f.name+' — '+e.message)}
- if(page==='library')library();else if(page==='home'&&!busy&&!game)render()
+ if(page==='library'&&(!queue.length||added%10===1))library();else if(page==='home'&&!busy&&!game)render()
  }
  processing=false
  if(!queue.length){
@@ -148,7 +153,17 @@ async function drain(){
  added=skipped=0;errors=[]
  }
 }
-$('#files').onchange=e=>{queue.push(...e.target.files);e.target.value='';navigator.storage?.persist?.().catch(()=>{});drain()}
+function pickAudio(e){
+ const files=Array.from(e.target.files)
+ if(!files.length)return
+ e.target.value=''
+ filter='';fav=false
+ queue.push(...files)
+ navigator.storage?.persist?.().catch(()=>{})
+ drain()
+}
+$('#files').onchange=pickAudio
+$('#single').onchange=pickAudio
 function analyzeBuffer(b){
  const samples=new Float32Array(Math.min(b.length,300*b.sampleRate))
  for(let ch=0;ch<b.numberOfChannels;ch++){const a=b.getChannelData(ch);for(let i=0;i<samples.length;i++)samples[i]+=a[i]/b.numberOfChannels}
@@ -256,7 +271,7 @@ document.addEventListener('click',e=>{
  case 'like':s.fav=!s.fav;if(s!==demo)put('songs',s.id,s).catch(()=>toast('Couldn’t save favorite'));else try{localStorage.setItem('bf-demo',String(s.fav))}catch{};list();break
  case 'fav':fav=!fav;library();break
  case 'settings':settings();break
- case 'files':$('#files').click();break
+ case 'files':case 'single':$('#'+a).click();break
  case 'spotify':case 'restore':mode=a;$('#restore').click();break
  case 'backup':backup();break
  case 'close':close();break

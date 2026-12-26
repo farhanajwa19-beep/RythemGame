@@ -43,3 +43,16 @@ pcm[pcm.length-1]=.4321
 await run("ingest(new File(['x'],'some music.mp3'))")
 assert.equal(run('songs.length'),3)
 console.log('PASS: changed last sample retained under identical filename')
+const markup=fs.readFileSync('index.html','utf8')
+assert.doesNotMatch(markup.match(/<input id="files"[^>]+>/)[0],/accept=/)
+context.navigator={}
+for(const id of ['#files','#single']){
+ pcm[1]+=0.001
+ const input=elem(id)
+ input.files=[new File(['xyz'],'test.mp3',{type:'application/octet-stream'})]
+ input.onchange({target:input})
+ while(run('processing'))await new Promise(r=>setTimeout(r,10))
+ assert.equal(input.value,'')
+}
+assert.equal(run('songs.length'),5)
+console.log('PASS: both file picker handlers accept untyped audio with a mocked decoder')
