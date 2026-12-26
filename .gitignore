@@ -1,0 +1,10 @@
+BeatFlow.html
+BeatFlow-scores*.json
+YourLibrary*.json
+generated_images/
+*.mp3
+!demo.mp3
+*.wav
+*.m4a
+*.ogg
+*.flac

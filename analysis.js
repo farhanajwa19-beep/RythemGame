@@ -1,0 +1,202 @@
+// BeatFlow chart format v1. No clocks, randomness, or DOM dependencies.
+const FRAME = 100; // analysis frames per second
+const N = 512;
+const TAU = 2 * Math.PI;
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
+
+// Hann-windowed, bit-reversed radix-2 FFT. Reuse the work arrays across frames.
+function spectrum(signal, hz) {
+  const real = new Float32Array(N), imag = new Float32Array(N);
+  const win = new Float32Array(N), cos = new Float32Array(N), sin = new Float32Array(N);
+  const reverse = new Uint16Array(N);
+  for (let i = 0; i < N; ++i) {
+    cos[i] = Math.cos(TAU * i / N);
+    sin[i] = -Math.sin(TAU * i / N);
+    win[i] = (1 - cos[i]) / N;
+    reverse[i] = (reverse[i >> 1] >> 1) | ((i & 1) * (N >> 1));
+  }
+  return (frame, mag) => {
+    let p = Math.round(frame * hz / FRAME) - N / 2;
+    imag.fill(0);
+    for (let i = 0; i < N; i++, p++)
+      real[reverse[i]] = (signal[p] || 0) * win[i];
+    for (let half = 1; half < N; half <<= 1) {
+      const step = N / (half * 2);
+      for (let base = 0; base < N; base += half * 2) {
+        for (let i = base, k = 0; i < base + half; i++, k += step) {
+          const j = i + half;
+          const a = real[j] * cos[k] - imag[j] * sin[k];
+          const b = real[j] * sin[k] + imag[j] * cos[k];
+          real[j] = real[i] - a; imag[j] = imag[i] - b;
+          real[i] += a; imag[i] += b;
+        }
+      }
+    }
+    for (let i = 1; i < N / 2; ++i)
+      mag[i] = Math.log1p(180 * Math.sqrt(real[i] ** 2 + imag[i] ** 2));
+  };
+}
+
+function extract(input, rate, duration) {
+  // Box-filter while reducing the input bandwidth. Preserve the exact timebase.
+  const stride = Math.max(1, Math.round(rate / 12000)), hz = rate / stride;
+  const data = new Float32Array(Math.floor(duration * hz));
+  let peak = 0;
+  for (let i = 0, p = 0; i < data.length; i++) {
+    let v = 0;
+    for (let j = 0; j < stride; j++) v += input[p++];
+    data[i] = v / stride;
+    peak = Math.max(peak, Math.abs(data[i]));
+  }
+  if (peak < 1e-6) return [];
+  for (let i = 0; i < data.length; i++) data[i] /= peak;
+  const fft = spectrum(data, hz);
+  const count = Math.floor(duration * FRAME);
+  const flux = new Float32Array(count), bass = new Float32Array(count);
+  let prev = new Float32Array(N / 2 + 1), mag = prev.slice();
+  const low = Math.round(200 * N / hz);
+  for (let f = 0; f < count; f++) {
+    fft(f, mag);
+    let kick = 0, body = 0, air = 0;
+    for (let i = 1; i < N / 2; i++) {
+      // Compare against neighboring bins too, suppressing glissando/vibrato.
+      const rise = mag[i] - Math.max(prev[i], prev[i - 1], prev[i + 1]);
+      if (rise <= 0) continue;
+      if (i <= low) kick += rise;
+      else if (i <= low * 10) body += rise;
+      else air += rise;
+    }
+    bass[f] = kick;
+    flux[f] = 2.6 * kick + body + 0.48 * air;
+    const tmp = mag; mag = prev; prev = tmp;
+  }
+  const events = [];
+  for (let f = 1; f < count - 1; f++) {
+    if (flux[f] < 0.18 || flux[f] < flux[f - 1] || flux[f] <= flux[f + 1]) continue;
+    const a = Math.max(0, f - 35), b = Math.min(count, f + 36);
+    let sum = 0, strongest = 0;
+    for (let i = a; i < b; i++) {
+      sum += flux[i];
+      strongest = Math.max(strongest, flux[i]);
+    }
+    const mean = sum / (b - a);
+    if (flux[f] < 1.35 * mean + 0.06 || flux[f] < 0.065 * strongest) continue;
+    // The steepest rise of a centered analysis window precedes the transient.
+    const sub = (flux[f + 1] - flux[f - 1]) / (2 * (2 * flux[f] - flux[f + 1] - flux[f - 1]));
+    const t = (f + sub) / FRAME + 0.004;
+    const strength = Math.sqrt(flux[f] / strongest) * Math.min(1, flux[f] / (3 * mean + 0.5));
+    const e = {t, strength, low: Math.min(1, 4 * bass[f] / flux[f]), raw: flux[f]};
+    const last = events.at(-1);
+    if (last && t - last.t < 0.065) {
+      if (e.raw > last.raw) events[events.length - 1] = e;
+    } else events.push(e);
+  }
+  return events;
+}
+
+// Vote with pairs of onsets, including longer multiples for tempo precision.
+// Tempo biases note selection only. Never force a transient onto a rigid grid.
+function pulse(events, from, to, fallback) {
+  const hist = new Float32Array(191);
+  for (let i = from; i < to; i++) {
+    const a = events[i];
+    for (let j = i + 1; j < to; j++) {
+      const b = events[j], dt = b.t - a.t;
+      if (dt > 3.6) break;
+      const weight = (j === i + 1 ? 1.7 : 1) * a.strength * b.strength * (1 + 0.3 * (a.low + b.low));
+      for (let n = 1; n <= 4; n++) {
+        const estimate = n * 60 / dt;
+        if (estimate > 195) break;
+        if (estimate < 64) continue;
+        const radius = Math.max(1.5, estimate * 0.018 / Math.sqrt(n));
+        for (let k = Math.max(68, Math.ceil(estimate - radius)); k <= Math.min(190, estimate + radius); k++)
+          hist[k] += weight * (1 - Math.abs(estimate - k) / radius) / Math.sqrt(n);
+      }
+    }
+  }
+  let bpm = fallback, best = 0;
+  for (let k = 68; k <= 190; k++) {
+    const score = hist[k] * (1 - Math.abs(120 - k) / 300) * (Math.abs(k - fallback) <= 2 ? 1.08 : 1);
+    if (score > best) { best = score; bpm = k; }
+  }
+  return bpm;
+}
+
+function accents(events, bpm, duration) {
+  for (let start = 0, from = 0, to = 0; start < duration; start += 6) {
+    while (from < events.length && events[from].t < start - 3) from++;
+    while (to < events.length && events[to].t < start + 9) to++;
+    const period = 60 / pulse(events, from, to, bpm);
+    let x = 0, y = 0, weight = 0;
+    for (let i = from; i < to; i++) {
+      const e = events[i], angle = TAU * e.t / period;
+      const w = e.strength ** 2 * (1 + e.low);
+      x += w * Math.cos(angle); y += w * Math.sin(angle); weight += w;
+    }
+    const phase = Math.atan2(y, x);
+    const confidence = Math.min(1, 3 * Math.hypot(x,y) / (weight || 1));
+    for (let i = from; i < to; i++) {
+      const e = events[i];
+      if (e.t < start || e.t >= start + 6) continue;
+      const match = Math.cos(TAU * e.t / period - phase);
+      e.beat = confidence * Math.max(0, match) ** 4;
+      e.period = period;
+      e.rank = e.strength * (1 + 0.25 * e.low + 0.55 * e.beat);
+    }
+  }
+}
+
+function chart(events, duration, level) {
+  const spacing = [0.38, 0.24, 0.165, 0.125][level];
+  const threshold = [0.63, 0.44, 0.30, 0.20][level];
+  // Strongest events reserve space first, so a grace note can't steal a downbeat.
+  const occupied = new Uint8Array(Math.ceil(duration * 1000) + 1);
+  const selected = [];
+  for (const e of events) {
+    if (e.t < 1.35 || e.t > duration - 0.32 || e.rank < threshold) continue;
+    const ms = Math.round(e.t * 1000);
+    if (occupied[ms]) continue;
+    const r = Math.round(1000 * Math.max(spacing, e.period * [0.78,0.39,0.27,0.19][level]));
+    occupied.fill(1, Math.max(0, ms - r + 1), ms + r);
+    selected.push(e);
+  }
+  selected.sort((a,b) => a.t - b.t);
+  const result = [], lanes = [0,1,2,1,0,2,0,1,2,0,2,1,0,1,2,0];
+  let lastSpecial = -1, lastDouble = -5, step = 0;
+  for (let i = 0; i < selected.length; i++) {
+    const e = selected[i], t = Math.round(e.t * 1000) / 1000;
+    const before = t - (selected[i-1]?.t ?? 0), after = (selected[i+1]?.t ?? duration) - t;
+    if (before > 1.7 * e.period) step = 0;
+    let l = lanes[step++ % lanes.length], d = 0, s = '';
+    const previous = result.at(-1);
+    if (previous && l === previous.l) l = (l + 1) % 3;
+    if (i >= 3 && t - lastSpecial >= 1.2) {
+      if (level >= 1 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
+          before > 0.30 && after > 0.30) {
+        result.push({t,l:0,d,s}); l = 2; lastDouble = t;
+      } else if (level >= 2 && before > 0.22 && after > 0.32 && e.rank > 0.54 && e.low < 0.72) {
+        s = 'up';
+      } else if (after > 0.69 && after < 2.5 && e.rank > 0.65) {
+        d = Math.floor(Math.min(after - 0.25, 1.3) * 100) / 100;
+      }
+      if (s || d || lastDouble === t) lastSpecial = t;
+    }
+    result.push({t,l,d,s});
+  }
+  return result;
+}
+
+export function analyze(samples, rate) {
+  if (!Number.isFinite(rate) || rate < 8000 || rate > 384000)
+    throw new RangeError('Unsupported sample rate');
+  const duration = Math.min(300, samples.length / rate);
+  const events = extract(samples, rate, duration);
+  const bpm = events.length >= 4 ? pulse(events, 0, events.length, 0) : 0;
+  accents(events, bpm || 120, duration);
+  events.sort((a,b) => b.rank - a.rank || a.t - b.t);
+  const charts = {};
+  ['Easy','Normal','Hard','Expert'].forEach((name,i) => {
+    charts[name] = chart(events, duration, i);
+  });
+  return {bpm, charts};
+}

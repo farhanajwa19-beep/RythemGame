@@ -1,0 +1,273 @@
+import {play} from './game.js'
+const $=s=>document.querySelector(s), main=$('main'), modal=$('dialog')
+const paths={
+ wave:'M2 10v4m5-9v14M12 2v20M17 6v12m5-9v6',
+ settings:'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z',
+ home:'M3 10l9-8 9 8v10q0 1-1 1h-5v-7H9v7H4q-1 0-1-1z',
+ music:'M9 17V5l12-3v13M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0',
+ stats:'M5 20v-7m7 7V4m7 16V9',left:'M15 6l-6 6 6 6',right:'M9 6l6 6-6 6',
+ play:'M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z',close:'M6 6l12 12M18 6L6 18',
+ heart:'M12 21L3 12C-2 5 7 0 12 7C17 0 26 5 21 12Z',plus:'M12 4v16M4 12h16'}
+const icon=(i,fill=false)=>`<svg viewBox="0 0 24 24" fill="${fill?'currentColor':'none'}" stroke="currentColor" stroke-width="${i==='wave'?2.7:1.9}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[i]}"/></svg>`
+document.querySelectorAll('i').forEach(e=>e.innerHTML=icon(e.dataset.i))
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const num=n=>(n||0).toLocaleString('en-US'),clock=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
+const levels=['Easy','Normal','Hard','Expert']
+const demo={id:'demo',name:'Neon Drift',artist:'BeatFlow Originals',duration:32,bpm:120}
+let songs=[demo],cur=demo,level='Normal',offset=0,records={},page='home',ctx,db,game,busy=false,paused=false,cache,toastTimer,filter='',fav=false,waiting=[],queue=[],processing=false,added=0,skipped=0,errors=[]
+const recordKey=()=>cur.id+'-'+level
+const rec=()=>records[recordKey()]||{}
+const btn=(a,s,c='alt')=>`<button data-a="${a}" class="${c}">${s}</button>`
+const circle=(a,i,title)=>`<button class="round" data-a="${a}" aria-label="${title}">${icon(i)}</button>`
+function toast(msg){clearTimeout(toastTimer);$('#toast').textContent=msg;toastTimer=setTimeout(()=>$('#toast').textContent='',3600)}
+function show(html){modal.innerHTML=html;if(!modal.open)modal.showModal()}
+const close=()=>modal.close()
+function openStore(){
+ return new Promise((ok,no)=>{
+ const req=indexedDB.open('BeatFlow',1)
+ req.onupgradeneeded=()=>['audio','songs','charts','prefs'].forEach(k=>req.result.createObjectStore(k))
+ req.onsuccess=()=>ok(req.result);req.onerror=()=>no(req.error)
+ })
+}
+function io(names,fn,write=false){
+ if(!db)return Promise.resolve()
+ return new Promise((ok,no)=>{
+ const tx=db.transaction(names,write?'readwrite':'readonly')
+ const r=fn(k=>tx.objectStore(k))
+ tx.oncomplete=()=>ok(r?.result);tx.onabort=()=>no(tx.error)
+ })
+}
+const get=(k,id)=>io(k,o=>o(k).get(id))
+const put=(k,id,v)=>io(k,o=>o(k).put(v,id),true)
+function save(){
+ const state={id:cur.id,level,offset,records,waiting}
+ try{localStorage.setItem('bf-prefs',JSON.stringify(state))}catch{if(!db)toast('Storage unavailable. Export your records before closing.')}
+ put('prefs','state',state).catch(()=>toast('Storage full. Export your scores.'))
+}
+function apply(p){
+ if(!p)return
+ if(levels.includes(p.level))level=p.level
+ offset=Math.max(-250,Math.min(250,Number(p.offset)||0))
+ cur=songs.find(s=>s.id===p.id)||demo
+ records=p.records||{};waiting=p.waiting||[]
+}
+async function boot(){
+ try{
+ db=await openStore()
+ songs.push(...await io('songs',o=>o('songs').getAll()))
+ apply(await get('prefs','state'))
+ }catch{toast('Temporary mode. Use a browser with local storage to keep songs.')}
+ try{const s=localStorage.getItem('bf-prefs');if(s)apply(JSON.parse(s))}catch{}
+ render()
+}
+function render(target=page){
+ page=target
+ $('#app').className=page
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.a===page))
+ if(page==='library')return library()
+ if(page==='stats')return stats()
+ const r=rec()
+ main.innerHTML=`<div class="split track">${songs.length>1?circle('prev','left','Previous song'):''}
+ <div class="center"><div class="tag">${icon('wave')} Selected track</div>
+ <h1 class="ell">${esc(cur.name)}</h1><p class="ell">${esc(cur.artist)}</p></div>
+ ${songs.length>1?circle('next','right','Next song'):''}</div>
+ <div class="meta">${clock(Math.min(300,cur.duration))}<b></b>${cur.bpm?Math.round(cur.bpm)+' BPM':'Analyze on play'}<b></b>3 lanes</div>
+ <div class="seg">${levels.map(l=>btn(l,l,l===level?'on':'')).join('')}</div>
+ <div class="summary"><div><label>Best score</label><strong>${num(r.score)}</strong></div><div><label>${r.crowns?'Crowns':'Stars'}</label><strong class="stars">${r.crowns?'♛'.repeat(r.crowns):'★'.repeat(r.stars||0)+'☆'.repeat(3-(r.stars||0))}</strong></div></div>
+ ${btn('start',icon('play',true)+' PLAY','cta big')}`
+}
+function library(){
+ main.innerHTML=`<div class="split"><h1>Library</h1>${btn('files',icon('plus')+' Import','')}</div>
+ <input type="search" id="search" placeholder="Search songs or artists" aria-label="Search songs or artists">
+ <div class="split"><small>${songs.length} tracks · ${level}</small>${btn('fav',fav?'Show all':'Favorites','')}</div>
+ <div id="list"></div><div class="card"><h2>Spotify checklist</h2><p>Import YourLibrary.json from your Spotify account export to check which audio files you still need. Titles are approximate matches. Spotify downloads can’t play here.</p>${btn('spotify','Import song list')}<div id="missing"></div></div>`
+ $('#search').value=filter;$('#search').oninput=e=>{filter=e.target.value;list()};list()
+ const simplify=s=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
+ const names=new Set(songs.map(s=>simplify(s.name)))
+ const missing=waiting.filter(s=>!names.has(simplify(s.name)))
+ if(waiting.length)$('#missing').innerHTML=`<p>${missing.length} of ${waiting.length} titles unmatched</p>`+missing.map(s=>`<small>${esc(s.artist)} — ${esc(s.name)}</small>`).join('')
+}
+function list(){
+ $('#list').innerHTML=songs.map((s,i)=>{
+ if((fav&&!s.fav)||!(s.name+' '+s.artist).toLowerCase().includes(filter.toLowerCase()))return ''
+ const r=records[s.id+'-'+level]
+ return `<div class="row"><span class="cover">${icon('music')}</span><button class="song" data-a="track" data-n="${i}"><span class="ell">${esc(s.name)}</span><small class="ell">${esc(s.artist)} · ${clock(Math.min(300,s.duration))} · ${r?num(r.score)+' pts':'Unplayed'}</small></button>
+ <button aria-label="Favorite" data-a="like" data-n="${i}" class="${s.fav?'accent':''}">${icon('heart',s.fav)}</button></div>`
+ }).join('')||'<p>No matching songs.</p>'
+}
+function grid(data){return '<div class="grid">'+Object.entries(data).map(([k,v])=>`<div class="card"><small>${k}</small><h2>${esc(v)}</h2></div>`).join('')+'</div>'}
+function stats(){
+ const a=Object.values(records),sum=k=>num(a.reduce((n,r)=>n+(r[k]||0),0))
+ main.innerHTML='<h1>Stats</h1><p>All tracks and difficulties</p>'+grid({'Attempts':sum('tries'),'Tiles hit':sum('hits'),'Stars':sum('stars'),'Crowns':sum('crowns'),'Best combo':num(Math.max(0,...a.map(r=>r.combo||0))),'Clears':sum('clears')})+
+ '<div class="split"><h2>Personal bests</h2></div>'+songs.flatMap(s=>levels.map(l=>{
+ const r=records[s.id+'-'+l];return r?`<div class="row"><div class="ell">${esc(s.name)}<small>${l} · ${Number(r.accuracy||0).toFixed(1)}% best</small></div><b>${num(r.score)}</b></div>`:''
+ })).join('')
+}
+function settings(){
+ show(`<div class="split"><h2>Settings</h2>${circle('close','close','Close')}</div>
+ <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Move right if your taps register late. Use 0 ms to reset.</p>
+ <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold long tiles to the end. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
+ <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
+ ${btn('backup','Export scores')}${btn('restore','Restore scores')}`)
+ $('#offset').oninput=e=>{$('#ms').textContent=offset=+e.target.value;save()}
+}
+function audio(){return ctx??=new AudioContext({latencyHint:'interactive',sampleRate:44100})}
+const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('')
+async function identity(buffer){
+ if(!crypto.subtle)throw Error('Open BeatFlow in Chrome over HTTPS or as a local file for audio matching')
+ const parts=[buffer.sampleRate,buffer.length,buffer.numberOfChannels]
+ for(let i=0;i<buffer.numberOfChannels;i++)parts.push(hex(await crypto.subtle.digest('SHA-256',buffer.getChannelData(i))))
+ return hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(parts.join(':'))))
+}
+async function ingest(file){
+ cache=null
+ const buffer=await audio().decodeAudioData(await file.arrayBuffer())
+ if(buffer.duration<2)throw Error('too short')
+ const id=await identity(buffer)
+ if(songs.some(s=>s.id===id)){skipped++;return}
+ const parts=file.name.replace(/\.[^.]+$/,'').split(' - ')
+ const artist=parts.length>1?parts.shift():'Local audio'
+ const song={name:parts.join(' - '),id,artist,duration:buffer.duration}
+ if(db)await io(['songs','audio'],o=>{o('songs').put(song,id);o('audio').put(file,id)},true)
+ else song.file=file
+ songs.push(song);added++
+}
+async function drain(){
+ if(processing||!queue.length)return
+ processing=true
+ while(queue.length&&!game&&!busy){
+ const f=queue.shift();toast('Importing '+f.name+' · '+queue.length+' left')
+ try{await ingest(f)}catch(e){errors.push(f.name+' — '+e.message)}
+ if(page==='library')library();else if(page==='home'&&!busy&&!game)render()
+ }
+ processing=false
+ if(!queue.length){
+ const msg=added+' added · '+skipped+' identical · '+errors.length+' failed'
+ toast(msg)
+ if(errors.length&&!modal.open)show('<h2>'+msg+'</h2><p>Check free space and audio format. Try smaller files if memory is low.</p><p>'+errors.map(esc).join('<br>')+'</p>'+btn('close','Close'))
+ added=skipped=0;errors=[]
+ }
+}
+$('#files').onchange=e=>{queue.push(...e.target.files);e.target.value='';navigator.storage?.persist?.().catch(()=>{});drain()}
+function analyzeBuffer(b){
+ const samples=new Float32Array(Math.min(b.length,300*b.sampleRate))
+ for(let ch=0;ch<b.numberOfChannels;ch++){const a=b.getChannelData(ch);for(let i=0;i<samples.length;i++)samples[i]+=a[i]/b.numberOfChannels}
+ return new Promise((ok,no)=>{
+ const worker=new Worker('./worker.js',{type:'module'})
+ worker.onmessage=e=>{worker.terminate();ok(e.data)}
+ worker.onerror=()=>{worker.terminate();no(Error('Chart analysis failed'))}
+ worker.postMessage({samples,rate:b.sampleRate},[samples.buffer])
+ })
+}
+async function prepare(s){
+ if(cache?.id===s.id)return cache
+ cache=null
+ const blob=s===demo?await (await fetch('./demo.mp3')).blob():s.file||await get('audio',s.id)
+ const buffer=await audio().decodeAudioData(await blob.arrayBuffer())
+ let chart=await get('charts',s.id)
+ if(!chart){
+ chart=await analyzeBuffer(buffer)
+ await put('charts',s.id,chart).catch(()=>toast('Could not cache chart'))
+ }
+ if(s.bpm!==chart.bpm){s.bpm=chart.bpm;if(s!==demo)put('songs',s.id,s).catch(()=>{})}
+ return cache={id:s.id,buffer,chart}
+}
+function leave(){
+ game?.stop();game=null;paused=false;$('#stage').hidden=true;$('#app').hidden=false;close();render('home');drain()
+}
+function pause(){
+ if(!game||paused)return
+ paused=true;game.pause()
+ show('<h2>Paused</h2><p>'+esc(cur.name)+' · '+level+'</p>'+btn('resume','Resume','cta')+btn('quit','End run'))
+}
+async function start(){
+ if(busy||game)return
+ busy=true
+ const s=cur,k=recordKey()
+ $('#stage').style.backgroundPosition='center '+(35+Math.random()*30)+'%'
+ const tint=['#11123820','#da652531','#34137b35','#00547b40'][Math.floor(Math.random()*4)]
+ $('#stage').style.backgroundImage='linear-gradient('+tint+','+tint+'), var(--art-url)'
+ show('<h2>Getting ready</h2><p>Loading audio and finding the beat…</p>')
+ try{
+ await audio().resume()
+ const {buffer,chart}=await prepare(s),notes=chart.charts[level]
+ if(!notes?.length)throw Error('No playable beats found. Try another track.')
+ const old=rec()
+ const checkpoint=r=>{
+ records[k]={tries:(old.tries||0)+1,hits:(old.hits||0)+r.hits,clears:(old.clears||0)+(r.stars===3?1:0)}
+ for(const f of ['score','accuracy','combo','stars','crowns'])records[k][f]=Math.max(old[f]||0,r[f])
+ save()
+ }
+ close();$('#stage').hidden=false;$('#app').hidden=true
+ let last=-1,previousCrowns=-1
+ game=play({canvas:$('canvas'),ctx,buffer,notes,difficulty:level,offset,
+ onProgress:r=>{if(r.stars!==last||r.crowns!==previousCrowns||paused){last=r.stars;previousCrowns=r.crowns;checkpoint(r)}},
+ onEnd:r=>{
+ checkpoint(r);leave()
+ const best=r.score>(old.score||0)
+ show(`<div class="center"><div class="tag">${best?'New personal best':esc(r.reason)}</div><h1>${num(r.score)}</h1>
+ <p class="ell">${esc(s.name)} · ${level}</p><h2 class="stars">${r.crowns?'♛'.repeat(r.crowns):'★'.repeat(r.stars)+'☆'.repeat(3-r.stars)}</h2>
+ ${grid({'Accuracy':r.accuracy+'%','Combo':r.combo,'Song progress':(r.stars===3?100:Math.floor(r.progress*100))+'%','Best score':num(rec().score)})}
+ <p>${best?esc(r.reason)+' · +'+num(r.score-(old.score||0))+' points':'Tap as the tile reaches the line.'}</p>
+ ${btn('start','Retry','cta')}${btn('library','Library')}${btn('close','Home','')}</div>`)
+ }})
+ }catch(e){leave();show('<h2>Couldn’t play track</h2><p>'+esc(e.message)+'</p>'+btn('close','Back'))}
+ finally{busy=false;if(!game)drain()}
+}
+function backup(){
+ const a=document.createElement('a')
+ a.download='BeatFlow-scores.json'
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,records,level,offset})],{type:'application/json'}))
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+let mode
+$('#restore').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return
+ e.target.value=''
+ try{
+ const data=JSON.parse(await file.text())
+ if(mode==='spotify'){
+ const a=data.tracks||data
+ if(!Array.isArray(a))throw Error()
+ const titles=a.map(t=>({name:t.track||t.trackName||t.name,artist:t.artist||t.artistName||''})).filter(t=>typeof t.name==='string'&&typeof t.artist==='string')
+ if(!titles.length)throw Error()
+ waiting=titles;save();render('library');return
+ }
+ if(data.version!==1||!data.records)throw Error()
+ for(const [k,r] of Object.entries(data.records)){
+ if(!/^(demo|[a-f0-9]{64})-(Easy|Normal|Hard|Expert)$/.test(k))continue
+ const next=records[k]||{}
+ for(const f of ['score','stars','crowns','accuracy','tries','hits','clears','combo']){
+ if(Number.isFinite(r[f]))next[f]=Math.max(next[f]||0,Math.min(({stars:3,crowns:3,accuracy:100})[f]||1e12,r[f]))
+ }
+ records[k]=next
+ }
+ apply({...data,records,id:cur.id,waiting});save();close();render();toast('Records merged. Reimport audio if needed.')
+ }catch{toast('Choose a valid '+(mode==='spotify'?'YourLibrary':'BeatFlow scores')+' JSON file.');close()}
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||busy)return
+ const a=b.dataset.a,s=songs[+b.dataset.n]
+ if(levels.includes(a)){level=a;save();render();return}
+ switch(a){
+ case 'home':case 'stats':case 'library':close();render(a);break
+ case 'next':case 'prev':cur=songs[(songs.indexOf(cur)+(a==='next'?1:-1)+songs.length)%songs.length];save();render();break
+ case 'track':cur=s;save();render('home');break
+ case 'like':s.fav=!s.fav;if(s!==demo)put('songs',s.id,s).catch(()=>toast('Couldn’t save favorite'));else try{localStorage.setItem('bf-demo',String(s.fav))}catch{};list();break
+ case 'fav':fav=!fav;library();break
+ case 'settings':settings();break
+ case 'files':$('#files').click();break
+ case 'spotify':case 'restore':mode=a;$('#restore').click();break
+ case 'backup':backup();break
+ case 'close':close();break
+ case 'start':start();break
+ case 'pause':pause();break
+ case 'resume':close();paused=false;game?.resume();break
+ case 'quit':leave();break
+ }
+})
+modal.oncancel=e=>{if(paused||busy)e.preventDefault()}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()})
+try{demo.fav=localStorage.getItem('bf-demo')==='true'}catch{}
+boot()
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>toast('Offline cache unavailable'))
