@@ -1,6 +1,13 @@
 // All transport positions use seconds in the original (1x) recording.
-export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgress=()=>{}}){
+export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgress=()=>{},onPause,practice=false,from=0,speed=1}){
   const g=canvas.getContext('2d'), length=Math.min(buffer.duration,300)
+  const speedScale=practice?Math.max(.5,Math.min(1,+speed||1)):1
+  const begin=practice?Math.max(0,Math.min(+from||0,length-.1)):0
+  if(begin){
+    const remaining=notes.filter(n=>n.t>=begin)
+    if(!remaining.length)throw Error("No tiles left. Start practice earlier.")
+    notes=remaining
+  }
   if(!notes.length) throw Error('No beats detected')
   const shift=offset/1000, windowSec=difficulty==='Easy' ? .195:difficulty==='Normal' ? .18:.15
   // A near-early tap in the right lane can score Good. Late misses stay strict.
@@ -23,12 +30,30 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   let w,h,ratio,frame,timer,source,queued,start,position=0,round=0,first=0
   let score=0,hits=0,sum=0,earned=0,lastSave=-Infinity,paused=false,ended=false
   let recent=-2,lane=-1,label='',feedback='',flash=0,stars=0
-  const rate=(r=round)=>1+Math.min(r,5)*.1
-  const time=()=>paused?position:(ctx.currentTime-start)*rate()
+  const counts=[0,0,0,0,0]
+  let early=0,late=0,combo=0,bestCombo=0,detail='',cue=''
+  const rate=(r=round)=>speedScale*(1+Math.min(r,5)*.1)
+  // Keep source scheduling on the rendering clock. Grade and draw against
+  // the heard signal. Smooth noisy hardware timestamp estimates, ignoring
+  // unsupported and stale timestamps (including those after a suspension).
+  let delay=Math.min(.4,(ctx.outputLatency||0)+(ctx.baseLatency||0)), checkAt=0
+  function refreshLatency(){
+    if(!ctx.getOutputTimestamp||ctx.currentTime<checkAt)return
+    checkAt=ctx.currentTime+.35
+    const point=ctx.getOutputTimestamp()
+    if(!point?.contextTime||!point.performanceTime)return
+    const age=(performance.now()-point.performanceTime)/1000
+    const estimate=ctx.currentTime-point.contextTime-age
+    if(age<-.01||age>.25||estimate<0||estimate>.4)return
+    delay+=Math.max(-.008,Math.min(.008,(estimate-delay)*.3))
+  }
+  let floor=begin
+  const time=()=>paused?position:Math.max(floor,(ctx.currentTime-start-delay)*rate())
   const judge=()=>time()-shift*rate()
   const finishAt=()=>start+length/rate()
   const snapshot=(reason='')=>({
-    score,combo:hits,hits,accuracy:hits?Math.round(sum/hits*10000)/100:0,stars,
+    score,combo:bestCombo,hits,accuracy:hits+counts[4]?Math.round(sum/(hits+counts[4])*10000)/100:0,stars,
+    counts:counts.slice(),early,late,at:Math.max(0,Math.min(length,time())),
     crowns:Math.max(0,Math.min(round-1,3)),progress:Math.min(1,Math.max(0,time()/length)),reason
   })
   function resize(){
@@ -63,7 +88,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   }
   function resume(){
     if(!paused||ended)return
-    ctx.resume();paused=false;start=ctx.currentTime-position/rate()
+    ctx.resume();paused=false;floor=position;start=ctx.currentTime-position/rate()
     source=schedule(round,ctx.currentTime,position);tick()
   }
   // A short pitch dive plus two filtered bursts of friction.
@@ -82,11 +107,17 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     }
     needle.connect(filter).connect(env).connect(ctx.destination);needle.start()
   }
-  function fail(reason,l){
+  function fail(reason,l,index=-1){
     if(ended||paused)return
+    counts[4]++;combo=0
+    lane=l;label='MISS';detail=reason;recent=ctx.currentTime;feedback='#ff4664'
+    if(practice){
+      if(index>=0)done[index]=1
+      while(done[first])first++
+      return
+    }
     const result=snapshot(reason)
     ended=true;cancelAnimationFrame(frame);queued?.stop();abort.abort()
-    lane=l;label='MISS';recent=ctx.currentTime;feedback='#ff4664'
     draw(judge(),true);scratch()
     timer=setTimeout(()=>{stop();onEnd(result)},475)
   }
@@ -100,7 +131,11 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     done[index]=1
     const a=Math.abs(delta), grade=Math.max(minimumGrade,a<=.04?0:a<=.078?1:a<=.125?2:3)
     const points=[1,.95,.75,.5][grade]
-    sum+=points;earned+=points;hits++
+    sum+=points;earned+=points;hits++;counts[grade]++
+    combo++;bestCombo=Math.max(bestCombo,combo)
+    if(delta<-.04)early++
+    if(delta>.04)late++
+    detail=minimumGrade?'SHORT HOLD':a>.04?(delta<0?'EARLY ':'LATE ')+Math.round(1000*a)+' ms':combo%25===0?combo+' STREAK':''
     score=roundBase+Math.round(earned*1e6/notes.length)
     recent=ctx.currentTime;lane=notes[index].l
     label=['PERFECT+','PERFECT','GREAT','GOOD'][grade]
@@ -134,7 +169,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     if(!ev)return
     pressed.delete(id)
     const n=notes[ev.index]
-    if(n.s)return fail('Swipe up',n.l)
+    if(n.s)return fail('Swipe up',n.l,ev.index)
     release(ev)
   }
   canvas.style.touchAction='none'
@@ -149,6 +184,12 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   bind(canvas,'pointerup',e=>{move(e.pointerId,e.clientY);up(e.pointerId)})
   bind(canvas,'pointercancel',e=>up(e.pointerId))
   bind(window,'keydown',e=>{
+    if(e.code==='Escape'&&!e.repeat&&!paused&&!ended){
+      e.preventDefault()
+      if(onPause)onPause()
+      else pause()
+      return
+    }
     const l=['KeyD','KeyF','KeyJ'].indexOf(e.code)
     if(l>=0&&!e.repeat){down(e.code,l,100);move(e.code,0)}
   })
@@ -166,28 +207,34 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   }
   function tick(stamp){
     if(ended||paused)return
+    refreshLatency()
     const now=judge(), speed=rate()
-    if(!queued&&finishAt()-ctx.currentTime<.8)queued=schedule(round+1,Math.max(ctx.currentTime,finishAt()))
+    if(!practice&&!queued&&finishAt()-ctx.currentTime<.8)queued=schedule(round+1,Math.max(ctx.currentTime,finishAt()))
     for(const [id,ev] of pressed){
       const n=notes[ev.index]
       if(n.s){
-        if(now>n.t+.24*speed)return fail('Swipe up',n.l)
+        if(now>n.t+.24*speed){
+          pressed.delete(id);fail('Swipe up',n.l,ev.index)
+          if(ended)return
+        }
       }else if(now>=n.t+n.d){pressed.delete(id);hit(ev)}
     }
-    if(first<notes.length&&now>notes[first].t+windowSec*speed){
-      let held=false
-      for(const ev of pressed.values())if(ev.index===first)held=true
-      if(!held)return fail('Missed tile',notes[first].l)
-      for(let j=first+1;j<notes.length&&notes[j].t<now-windowSec*speed;j++){
-        if(done[j])continue
-        let active=false
-        for(const ev of pressed.values())if(ev.index===j)active=true
-        if(!active)return fail('Missed tile',notes[j].l)
+    for(let j=first;j<notes.length&&notes[j].t<now-windowSec*speed;j++){
+      if(done[j])continue
+      let active=false
+      for(const ev of pressed.values())if(ev.index===j)active=true
+      if(!active){
+        fail('Missed tile',notes[j].l,j)
+        if(ended)return
       }
     }
-    if(!round)stars=Math.max(stars,Math.min(2,Math.floor(time()/length*3)))
+    if(practice&&time()>=length&&first===notes.length){
+      const result=snapshot('Practice complete')
+      stop();onEnd(result);return
+    }
+    if(!round&&!practice)stars=Math.max(stars,Math.min(2,Math.floor(time()/length*3)))
     if(time()>=length&&first===notes.length){
-      stars=3;start=finishAt();round++;source=queued;queued=null
+      stars=3;floor=0;start=finishAt();round++;source=queued;queued=null
       done.fill(0);first=0;roundBase=score;earned=0;flash=ctx.currentTime;lastSave=-Infinity
     }
     if(ctx.currentTime-lastSave>=.5){
@@ -255,9 +302,9 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     }
     for(let i=0;i<3;i++){
       const active=failed&&i===lane
-      quad(i+.02,i+.98,.954,1.05,active?'#ff2655':age<.16&&i===lane?tint[i]:'#c7c5ff38')
+      quad(i+.02,i+.98,.954,1.05,active?'#ff2655':age<.16&&i===lane?feedback:'#c7c5ff38')
       quad(i+.035,i+.965,.966,1.038,'#120833be')
-      if(!touch)text(['D','F','J'][i],X(i+.5,1),line+5*ui,14*ui,'#ebeeff96')
+      if(age<.23&&i===lane)quad(i+.02,i+.98,.63,.954,feedback+'1f')
     }
     g.fillStyle='#76eaff33';g.fillRect(0,line-5,w,10)
     g.fillStyle='#e8ffff';g.fillRect(0,line-1,w,2)
@@ -273,8 +320,10 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       g.globalAlpha=Math.min(1,z*9)
       if(d){
         const top=project(t+d)
-        quad(l+.22,l+.78,top,z,tint[l]+'8d')
-        quad(l+.47,l+.53,top,z,'#ffffffaa')
+        quad(l+.19,l+.81,top,z,tint[l]+'bb')
+        quad(l+.24,l+.76,top,z,dark[l]+'ce')
+        quad(l+.44,l+.56,top,z,'#ffffffce')
+        quad(l+.19,l+.81,top,Math.min(top+.012,z),'#fff')
       }
       const depth=height/(2*h*.607), bevel=height*.061
       tile(l,z,depth,.028,bevel*1.7,'#03051abb')
@@ -284,7 +333,12 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       tile(l,z,depth,.028,0,fill,'#ffffffce')
       tile(l,z,depth*.86,.095,0,'#111b531f','#ffffff47')
       quad(l+.14,l+.86,z-depth*.87,z-depth*.82,'#ffffffad')
-      if(s)text('↑',x,y+height*.17,height*.52,'#fff')
+      if(d){
+        const remaining=Math.max(0,Math.min(1,(t+d-now)/d))
+        text(now<t?'HOLD':Math.ceil(remaining*100)+'%',x,y+height*.065,Math.min(height*.18,width*.24),'#fff')
+        g.fillStyle='#0c164eaa';g.fillRect(x-width*.29,y+height*.16,width*.58,height*.062)
+        g.fillStyle='#fff';g.fillRect(x-width*.29,y+height*.16,width*.58*remaining,height*.062)
+      }else if(s)text('↑',x,y+height*.17,height*.52,'#fff')
       else {
         g.fillStyle='#ffffffec'
         g.fillRect(x-width*.16,y-height*.022,width*.32,height*.044)
@@ -296,7 +350,9 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       const ring=age/.31
       g.beginPath();g.arc(X(lane+.5,1),line,zoom*(.07+ring*.17),0,Math.PI*2)
       g.lineWidth=3*(1-ring);g.strokeStyle=feedback;g.stroke()
-      text(label,w/2,line-h*.115-age*35,24*ui,feedback)
+      // Keep feedback away from the next tile.
+      text(label,w/2,h*.906,21*ui,feedback)
+      if(detail)text(detail,w/2,h*.935,12*ui,'#fff')
       for(let i=0;i<10;i++){
         g.fillStyle=feedback
         g.fillRect(X(lane+.5,1)+Math.sin(i*11)*age*250,line-age*(130+18*i),4,4)
@@ -305,14 +361,21 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     }
     text(score.toLocaleString('en'),w/2,h*.085,34*ui,'white')
     text(difficulty.toUpperCase(),w*.05,h*.065,12*ui,'#97edff','left')
-    text(rate().toFixed(1)+'×',w*.05,h*.092,15*ui,'white','left')
-    text(round?'ENCORE '+round+'   ·   '+ Math.min(3,round-1)+' / 3 CROWNS':'★'.repeat(stars)+'☆'.repeat(3-stars),w/2,h*.123,15*ui,'#ffe083')
+    text(rate().toFixed(practice?2:1)+'×',w*.05,h*.092,15*ui,'white','left')
+    text(practice?'PRACTICE':round?'ENCORE '+round+'   ·   '+ Math.min(3,round-1)+' / 3 CROWNS':'★'.repeat(stars)+'☆'.repeat(3-stars),w/2,h*.123,15*ui,'#ffe083')
     g.fillStyle='#ffffff35';g.fillRect(.06*w,.153*h,w*.88,4)
     g.fillStyle='#68ebff';g.fillRect(.06*w,.153*h,w*.88*Math.max(0,Math.min(1,time()/length)),4)
-    if(hits)text(hits+' COMBO',w/2,h*.916,19*ui,'white')
+    if(combo)text(combo+' COMBO',w/2,h*.181,15*ui,'#b8f9ff')
+    if(!touch){
+      for(let i=0;i<3;i++)text(['D','F','J'][i],X(i+.5,1),h*.976,17*ui,tint[i])
+    }
+    if(!failed&&age>.31&&!hits&&!counts[4]){
+      cue=touch?'TAP AT THE LINE':'D   F   J    ·    HIT AT THE LINE'
+      text(cue,w/2,h*.919,15*ui,'#edf9ff')
+    }
     if(round&&ctx.currentTime-flash<1)text('ENCORE  ×'+rate().toFixed(1),w/2,h*.194,18*ui,'white')
   }
   bind(window,'resize',resize);resize()
-  start=ctx.currentTime;source=schedule(0,start);tick()
+  start=ctx.currentTime-begin/rate();source=schedule(0,ctx.currentTime,begin);tick()
   return {stop,pause,resume}
 }

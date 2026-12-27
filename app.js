@@ -15,7 +15,11 @@ const num=n=>(n||0).toLocaleString('en-US'),clock=t=>Math.floor(t/60)+':'+String
 const levels=['Easy','Normal','Hard','Expert']
 const demo={id:'demo',name:'Neon Drift',artist:'BeatFlow Originals',duration:32,bpm:120}
 let songs=[demo],cur=demo,level='Normal',offset=0,records={},page='home',ctx,db,game,busy=false,paused=false,cache,toastTimer,filter='',fav=false,waiting=[],queue=[],processing=false,added=0,skipped=0,errors=[]
-const recordKey=()=>cur.id+'-'+level
+const modes=['Adaptive','Vocals','Bass','Full']
+let focusMode='Adaptive',intro=true,resumeTimer,training=null,lastSection=0
+const keyFor=(s,l)=>s.id+'-'+l+(focusMode==='Adaptive'?'':'-'+focusMode)
+const recordKey=()=>keyFor(cur,level)
+const recordsForMode=()=>Object.entries(records).filter(([key])=>focusMode==='Adaptive'?levels.includes(key.split('-').at(-1)):key.endsWith('-'+focusMode)).map(([,r])=>r)
 const rec=()=>records[recordKey()]||{}
 const btn=(a,s,c='alt')=>`<button data-a="${a}" class="${c}">${s}</button>`
 const circle=(a,i,title)=>`<button class="round" data-a="${a}" aria-label="${title}">${icon(i)}</button>`
@@ -40,12 +44,14 @@ function io(names,fn,write=false){
 const get=(k,id)=>io(k,o=>o(k).get(id))
 const put=(k,id,v)=>io(k,o=>o(k).put(v,id),true)
 function save(){
- const state={id:cur.id,level,offset,records,waiting}
+ const state={id:cur.id,level,offset,records,waiting,focusMode,intro}
  try{localStorage.setItem('bf-prefs',JSON.stringify(state))}catch{if(!db)toast('Storage unavailable. Export your records before closing.')}
  put('prefs','state',state).catch(()=>toast('Storage full. Export your scores.'))
 }
 function apply(p){
  if(!p)return
+ if(modes.includes(p.focusMode))focusMode=p.focusMode
+ if(p.intro===false)intro=false
  if(levels.includes(p.level))level=p.level
  offset=Math.max(-250,Math.min(250,Number(p.offset)||0))
  cur=songs.find(s=>s.id===p.id)||demo
@@ -74,39 +80,67 @@ function render(target=page){
  <div class="meta">${clock(Math.min(300,cur.duration))}<b></b>${cur.bpm?Math.round(cur.bpm)+' BPM':'Analyze on play'}<b></b>3 lanes</div>
  <div class="seg">${levels.map(l=>btn(l,l,l===level?'on':'')).join('')}</div>
  <div class="summary"><div><label>Best score</label><strong>${num(r.score)}</strong></div><div><label>${r.crowns?'Crowns':'Stars'}</label><strong class="stars">${r.crowns?'♛'.repeat(r.crowns):'★'.repeat(r.stars||0)+'☆'.repeat(3-(r.stars||0))}</strong></div></div>
- ${btn('start',icon('play',true)+' PLAY','cta big')}`
+ ${btn('start',icon('play',true)+' PLAY','cta big')}
+ <div class="extras">${btn('focus',icon('wave')+focusMode,'')}${btn('practice','Practice','')}</div>`
 }
 function library(){
- main.innerHTML=`<div class="split"><h1>Library</h1>${btn('files',icon('plus')+' Import','')}</div>
- <div class="importBar"><small>Choose audio from Files</small>${btn('single','Try audio picker','')}</div>
+ main.innerHTML=`<div class="split libTitle"><h1>Library</h1>${btn('files',icon('plus')+' Import audio','importAudio')}</div>
+ <details class="fileHelp"><summary>Can’t select your files?</summary>
+ <small>Import audio lets you pick multiple files from Downloads. If a track is greyed out, try the single-song picker.</small>${btn('single','Choose one audio file','alt')}</details>
  <input type="search" id="search" placeholder="Search songs or artists" aria-label="Search songs or artists">
- <div class="split"><small>${songs.length} tracks · ${level}</small>${btn('fav',fav?'Show all':'Favorites','')}</div>
- <div id="list"></div><div class="card"><h2>Spotify checklist</h2><p>Import YourLibrary.json from your Spotify account export to check which audio files you still need. Titles are approximate matches. Spotify downloads can’t play here.</p>${btn('spotify','Import song list')}<div id="missing"></div></div>`
- $('#search').value=filter;$('#search').oninput=e=>{filter=e.target.value;list()};list()
+ <div class="libTools">
+ <button data-a="fav" aria-pressed="${fav}">${icon('heart',fav)} Favorites</button>
+ <select aria-label="Sort tracks" id="libSort"><option value="title">Title A–Z</option><option value="artist">Artist A–Z</option><option value="score">Top score</option><option value="duration">Shortest</option></select></div>
+ <small id="libCount" role="status"></small>
+ <div id="list"></div><details class="card fileHelp"><summary>Spotify checklist</summary><p>Import YourLibrary.json from your account export to find missing songs by title. The list contains no audio. To play a match, import your own local audio file.</p>${btn('spotify','Import song list')}<div id="missing"></div></details>`
+ $('#search').value=filter
+ $('#search').oninput=e=>{filter=e.target.value;list()}
+ $('#libSort').value=library.order||'title'
+ $('#libSort').onchange=e=>{library.order=e.target.value;list()}
+ list()
  const simplify=s=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
  const names=new Set(songs.map(s=>simplify(s.name)))
  const missing=waiting.filter(s=>!names.has(simplify(s.name)))
- if(waiting.length)$('#missing').innerHTML=`<p>${missing.length} of ${waiting.length} titles unmatched</p>`+missing.map(s=>`<small>${esc(s.artist)} — ${esc(s.name)}</small>`).join('')
+ if(waiting.length){
+   $('#missing').innerHTML=`<p>${missing.length} of ${waiting.length} titles unmatched</p>`+missing.map(s=>`<small>${esc(s.artist)} — ${esc(s.name)}</small>`).join('')
+   $('#missing').closest?.('details')?.setAttribute('open','')
+ }
 }
 function list(){
- $('#list').innerHTML=songs.map((s,i)=>{
- if((fav&&!s.fav)||!(s.name+' '+s.artist).toLowerCase().includes(filter.toLowerCase()))return ''
- const r=records[s.id+'-'+level]
- return `<div class="row"><span class="cover">${icon('music')}</span><button class="song" data-a="track" data-n="${i}"><span class="ell">${esc(s.name)}</span><small class="ell">${esc(s.artist)} · ${clock(Math.min(300,s.duration))} · ${r?num(r.score)+' pts':'Unplayed'}</small></button>
- <button aria-label="Favorite" data-a="like" data-n="${i}" class="${s.fav?'accent':''}">${icon('heart',s.fav)}</button></div>`
- }).join('')||'<p>No matching songs.</p>'
+ const query=filter.trim().toLowerCase()
+ const rows=songs.map((s,i)=>({s,i,record:records[keyFor(s,level)]}))
+   .filter(({s})=>(!fav||s.fav)&&(s.name+' '+s.artist).toLowerCase().includes(query))
+ rows.sort((a,b)=>{
+   let d=0
+   if(library.order==='score')d=(b.record?.score||0)-(a.record?.score||0)
+   if(library.order==='artist')d=a.s.artist.localeCompare(b.s.artist)
+   if(library.order==='duration')d=Math.min(300,a.s.duration)-Math.min(300,b.s.duration)
+   return d||a.s.name.localeCompare(b.s.name)
+ })
+ $('#libCount').textContent=(fav||query?rows.length+' of ':'')+songs.length+(songs.length===1?' track':' tracks')+' · '+level+' · '+focusMode
+ $('#list').innerHTML=rows.map(({s,i,record:r})=>{
+   const score=r?.score>0?num(r.score)+' pts':r?.tries?'Attempted':'Unplayed'
+   return `<div class="row"><button class="libSong" data-a="track" data-n="${i}">
+    <span class="cover hue${i%4}">${icon(s.id===cur.id?'wave':'music')}</span>
+    <span class="song"><span class="ell">${esc(s.name)}</span><small class="ell">${esc(s.artist)}</small><small>${clock(Math.min(300,s.duration))} · ${score}</small></span></button>
+    <button aria-label="Favorite ${esc(s.name).replaceAll('"','&quot;')}" aria-pressed="${!!s.fav}" data-a="like" data-n="${i}" class="${s.fav?'accent':''}">${icon('heart',s.fav)}</button></div>`
+ }).join('')||(fav&&!query?'<p>No favorites yet. Turn off Favorites and tap a heart to save a track here.</p>':'<p>No matching tracks. Try another search or turn off Favorites.</p>')
 }
 function grid(data){return '<div class="grid">'+Object.entries(data).map(([k,v])=>`<div class="card"><small>${k}</small><h2>${esc(v)}</h2></div>`).join('')+'</div>'}
 function stats(){
- const a=Object.values(records),sum=k=>num(a.reduce((n,r)=>n+(r[k]||0),0))
- main.innerHTML='<h1>Stats</h1><p>All tracks and difficulties</p>'+grid({'Attempts':sum('tries'),'Tiles hit':sum('hits'),'Stars':sum('stars'),'Crowns':sum('crowns'),'Best combo':num(Math.max(0,...a.map(r=>r.combo||0))),'Clears':sum('clears')})+
- '<div class="split"><h2>Personal bests</h2></div>'+songs.flatMap(s=>levels.map(l=>{
- const r=records[s.id+'-'+l];return r?`<div class="row"><div class="ell">${esc(s.name)}<small>${l} · ${Number(r.accuracy||0).toFixed(1)}% best</small></div><b>${num(r.score)}</b></div>`:''
- })).join('')
+ const a=recordsForMode(),sum=k=>num(a.reduce((n,r)=>n+(r[k]||0),0))
+ const best=songs.flatMap((s,i)=>levels.map(l=>({s,i,l,r:records[keyFor(s,l)]})))
+   .filter(({r})=>r?.score>0).sort((a,b)=>b.r.score-a.r.score)
+ main.innerHTML='<h1>Stats</h1><p>'+esc(focusMode)+' · All tracks and difficulties</p>'+grid({'Attempts':sum('tries'),'Tiles hit':sum('hits'),'Stars':sum('stars'),'Crowns':sum('crowns'),'Best combo':num(Math.max(0,...a.map(r=>r.combo||0))),'Clears':sum('clears')})+
+ '<div class="split"><h2>Personal bests</h2></div>'+(best.length?
+ '<small>Tap a record to select that song and difficulty.</small>'+best.map(({s,i,l,r})=>
+ `<button class="row bestRow" data-a="track" data-n="${i}" data-level="${l}"><span class="song"><span class="ell">${esc(s.name)}</span><small>${l} · ${Number(r.accuracy||0).toFixed(1)}% best</small></span><b>${num(r.score)}</b>${icon('right')}</button>`).join(''):
+ '<p>Hit your first tile to set a personal best.</p>'+btn('home','Select a song','alt'))
 }
+
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.4</small></h2>${circle('close','close','Close')}</div>
- <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Move right if your taps register late. Use 0 ms to reset.</p>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.5</small></h2>${circle('close','close','Close')}</div>
+ <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
  ${btn('backup','Export scores')}${btn('restore','Restore scores')}`)
@@ -171,23 +205,60 @@ function analyzeBuffer(b){
  const worker=new Worker('./worker.js',{type:'module'})
  worker.onmessage=e=>{worker.terminate();ok(e.data)}
  worker.onerror=()=>{worker.terminate();no(Error('Chart analysis failed'))}
- worker.postMessage({samples,rate:b.sampleRate},[samples.buffer])
+ worker.postMessage({samples,rate:b.sampleRate,mode:focusMode},[samples.buffer])
  })
 }
 async function prepare(s){
- if(cache?.id===s.id)return cache
+ if(cache?.id===s.id&&cache.mode===focusMode)return cache
  cache=null
  const blob=s===demo?await (await fetch('./demo.mp3')).blob():s.file||await get('audio',s.id)
  const buffer=await audio().decodeAudioData(await blob.arrayBuffer())
- let chart=await get('charts',s.id)
- if(chart?.version!==2){
+ const chartId=keyFor(s,'chart')
+ let chart=await get('charts',chartId)
+ if(chart?.version!==3){
  chart=await analyzeBuffer(buffer)
- await put('charts',s.id,chart).catch(()=>toast('Could not cache chart'))
+ await put('charts',chartId,chart).catch(()=>toast('Could not cache chart'))
  }
  if(s.bpm!==chart.bpm){s.bpm=chart.bpm;if(s!==demo)put('songs',s.id,s).catch(()=>{})}
- return cache={id:s.id,buffer,chart}
+ return cache={id:s.id,buffer,chart,mode:focusMode}
+}
+function focusMenu(){
+ const descriptions=['Balance rhythm and melody','Favor repeated pitches and sung phrases','Follow low drums and bass attacks','Include more percussion and melodic detail']
+ show('<div class="split"><h2>Beat focus</h2>'+circle('close','close','Close')+'</div><p>Each focus keeps separate records. Vocals estimates melody from the full mix.</p>'+modes.map((m,i)=>btn(m,'<span>'+m+'<small>'+descriptions[i]+'</small></span>','alt mode '+(focusMode===m?'on':''))).join(''))
+}
+function practiceMenu(seconds=0){
+ const limit=Math.max(0,Math.floor(Math.min(300,cur.duration)-2))
+ const at=Math.min(limit,Math.max(0,Math.floor(seconds)))
+ show(`<div class="split"><h2>Practice</h2>${circle('close','close','Close')}</div>
+ <p class="ell">${esc(cur.name)} · ${level} · ${focusMode}</p>
+ <label>Start near <span id="when">${clock(at)}</span></label>
+ <input type="range" aria-label="Start near" id="from" min="0" max="${limit}" value="${at}">
+ <label for="speed">Speed</label><select id="speed"><option value=".5">50%</option><option value=".75" selected>75%</option><option value=".9">90%</option><option value="1">100%</option></select>
+ <p>Start up to two seconds earlier to find the rhythm. Misses won’t stop the song. Practice doesn’t affect records.</p>
+ ${btn('train','Start practice','cta')}`)
+ $('#from').oninput=e=>$('#when').textContent=clock(+e.target.value)
+}
+function launch(){
+ if(!intro)return start()
+ show(`<div class="tag">First play</div><h2>Follow the line</h2>
+ <p>When a tile reaches the glowing line, tap anywhere in its lane. Use D, F and J on a keyboard.</p>
+ <p>Tap paired tiles together. Hold long tiles to the end and swipe up on arrows. One miss ends the run.</p>
+ ${btn('ready','Play now','cta')}${btn('practice','Try no-fail practice')}${btn('close','Back','')}`)
+}
+function resume(){
+ if(!paused||!game)return
+ audio().resume()
+ let remaining=3
+ const count=()=>{
+ if(document.hidden){paused=false;pause();return}
+ if(!remaining){close();paused=false;game.resume();return}
+ show('<div class="center"><div class="tag">Get ready</div><h1>'+remaining--+'</h1></div>')
+ resumeTimer=setTimeout(count,650)
+ }
+ count()
 }
 function leave(){
+ clearTimeout(resumeTimer)
  game?.stop();game=null;paused=false;$('#stage').hidden=true;$('#app').hidden=false;close();render('home');drain()
 }
 function pause(){
@@ -195,9 +266,9 @@ function pause(){
  paused=true;game.pause()
  show('<h2>Paused</h2><p>'+esc(cur.name)+' · '+level+'</p>'+btn('resume','Resume','cta')+btn('quit','End run'))
 }
-async function start(){
+async function start(session=null){
  if(busy||game)return
- busy=true
+ busy=true;training=session
  const s=cur,k=recordKey()
  $('#stage').style.backgroundPosition='center '+(35+Math.random()*30)+'%'
  const tint=['#11123820','#da652531','#34137b35','#00547b40'][Math.floor(Math.random()*4)]
@@ -209,22 +280,31 @@ async function start(){
  if(!notes?.length)throw Error('No playable beats found. Try another track.')
  const old=rec()
  const checkpoint=r=>{
+ if(session)return
  records[k]={tries:(old.tries||0)+1,hits:(old.hits||0)+r.hits,clears:(old.clears||0)+(r.stars===3?1:0)}
- for(const f of ['score','accuracy','combo','stars','crowns'])records[k][f]=Math.max(old[f]||0,r[f])
+ for(const f of ['score','combo','stars','crowns'])records[k][f]=Math.max(old[f]||0,r[f])
+ records[k].accuracy=old.accuracy||0
+ if(r.score>0&&r.score>=(old.score||0))records[k].accuracy=r.accuracy
  save()
  }
  close();$('#stage').hidden=false;$('#app').hidden=true
  let last=-1,previousCrowns=-1
- game=play({canvas:$('canvas'),ctx,buffer,notes,difficulty:level,offset,
+ game=play({canvas:$('canvas'),ctx,buffer,notes,difficulty:level,offset,practice:!!session,from:session?.from||0,speed:session?.speed||1,onPause:pause,
  onProgress:r=>{if(r.stars!==last||r.crowns!==previousCrowns||paused){last=r.stars;previousCrowns=r.crowns;checkpoint(r)}},
  onEnd:r=>{
  checkpoint(r);leave()
- const best=r.score>(old.score||0)
- show(`<div class="center"><div class="tag">${best?'New personal best':esc(r.reason)}</div><h1>${num(r.score)}</h1>
- <p class="ell">${esc(s.name)} · ${level}</p><h2 class="stars">${r.crowns?'♛'.repeat(r.crowns):'★'.repeat(r.stars)+'☆'.repeat(3-r.stars)}</h2>
- ${grid({'Accuracy':r.accuracy+'%','Combo':r.combo,'Song progress':(r.stars===3?100:Math.floor(r.progress*100))+'%','Best score':num(rec().score)})}
- <p>${best?esc(r.reason)+' · +'+num(r.score-(old.score||0))+' points':'Tap as the tile reaches the line.'}</p>
- ${btn('start','Retry','cta')}${btn('library','Library')}${btn('close','Home','')}</div>`)
+ const best=!session&&r.score>(old.score||0)
+ lastSection=r.at??0
+ const labels=['Perfect+','Perfect','Great','Good','Miss']
+ show(`<div class="center results"><div class="tag">${session?'Practice complete':best?'New personal best':'Run ended'}</div>
+ <h1>${num(r.score)}</h1><small class="ell">${esc(s.name)} · ${level} · ${focusMode}</small>
+ <p>${esc(r.reason||'Finished')} at ${clock(lastSection)}${best?' · +'+num(r.score-(old.score||0)):''}</p>
+ ${grid({'Accuracy':r.accuracy+'%','Combo':r.combo,'Progress':(r.stars===3?100:Math.floor(r.progress*100))+'%','Best score':num(rec().score)})}
+ <div class="grades">${labels.map((l,i)=>'<div><b>'+num(r.counts?.[i])+'</b><small>'+l+'</small></div>').join('')}</div>
+ <p>${num(r.early)} early · ${num(r.late)} late${session?' · Unranked':''}</p>
+ ${btn(session?'repeat':'start',session?'Practice again':'Retry','cta')}
+ ${session?btn('ready','Play ranked'):btn('section','Practice from here')}
+ <div class="extras">${btn('library','Library','')}${btn('close','Home','')}</div></div>`)
  }})
  }catch(e){leave();show('<h2>Couldn’t play track</h2><p>'+esc(e.message)+'</p>'+btn('close','Back'))}
  finally{busy=false;if(!game)drain()}
@@ -232,7 +312,7 @@ async function start(){
 function backup(){
  const a=document.createElement('a')
  a.download='BeatFlow-scores.json'
- a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,records,level,offset})],{type:'application/json'}))
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,records,level,offset,focusMode})],{type:'application/json'}))
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
 let mode
@@ -250,7 +330,7 @@ $('#restore').onchange=async e=>{
  }
  if(data.version!==1||!data.records)throw Error()
  for(const [k,r] of Object.entries(data.records)){
- if(!/^(demo|[a-f0-9]{64})-(Easy|Normal|Hard|Expert)$/.test(k))continue
+ if(!/^(demo|[a-f0-9]{64})-(Easy|Normal|Hard|Expert)(-(Vocals|Bass|Full))?$/.test(k))continue
  const next=records[k]||{}
  for(const f of ['score','stars','crowns','accuracy','tries','hits','clears','combo']){
  if(Number.isFinite(r[f]))next[f]=Math.max(next[f]||0,Math.min(({stars:3,crowns:3,accuracy:100})[f]||1e12,r[f]))
@@ -264,10 +344,17 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b||busy)return
  const a=b.dataset.a,s=songs[+b.dataset.n]
  if(levels.includes(a)){level=a;save();render();return}
+ if(modes.includes(a)){focusMode=a;close();save();render();return}
  switch(a){
+ case 'focus':focusMenu();break
+ case 'practice':practiceMenu();break
+ case 'section':practiceMenu(lastSection);break
+ case 'train':start({from:Math.max(0,+$('#from').value-2),speed:+$('#speed').value});break
+ case 'repeat':start(training);break
+ case 'ready':intro=false;save();start();break
  case 'home':case 'stats':case 'library':close();render(a);break
  case 'next':case 'prev':cur=songs[(songs.indexOf(cur)+(a==='next'?1:-1)+songs.length)%songs.length];save();render();break
- case 'track':cur=s;save();render('home');break
+ case 'track':cur=s;if(levels.includes(b.dataset.level))level=b.dataset.level;save();render('home');break
  case 'like':s.fav=!s.fav;if(s!==demo)put('songs',s.id,s).catch(()=>toast('Couldn’t save favorite'));else try{localStorage.setItem('bf-demo',String(s.fav))}catch{};list();break
  case 'fav':fav=!fav;library();break
  case 'settings':settings();break
@@ -275,14 +362,14 @@ document.addEventListener('click',e=>{
  case 'spotify':case 'restore':mode=a;$('#restore').click();break
  case 'backup':backup();break
  case 'close':close();break
- case 'start':start();break
+ case 'start':launch();break
  case 'pause':pause();break
- case 'resume':close();paused=false;game?.resume();break
+ case 'resume':resume();break
  case 'quit':leave();break
  }
 })
 modal.oncancel=e=>{if(paused||busy)e.preventDefault()}
-document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()})
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&game){clearTimeout(resumeTimer);paused=false;pause()}})
 try{demo.fav=localStorage.getItem('bf-demo')==='true'}catch{}
 boot()
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>toast('Offline cache unavailable'))

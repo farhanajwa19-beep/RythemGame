@@ -1,4 +1,4 @@
-// BeatFlow chart format v2. No clocks, randomness, or DOM dependencies.
+// BeatFlow chart format v3. No clocks, randomness, or DOM dependencies.
 const FRAME = 100; // analysis frames per second
 const N = 512;
 const TAU = 2 * Math.PI;
@@ -57,6 +57,7 @@ function extract(input, rate, duration) {
   // Track narrow spectral peaks separately so a kick cannot drown out
   // a quieter pitch change or the next attack of a repeated sung note.
   const tone = new Float32Array(count), pitch = new Uint16Array(count);
+  const amplitude = new Float32Array(count), tonal = new Float32Array(count);
   const lo = Math.ceil(300*N/hz), hi = Math.min(N/2-2,Math.floor(1600*N/hz));
   const low = Math.round(200 * N / hz);
   for (let f = 0; f < count; f++) {
@@ -68,6 +69,16 @@ function extract(input, rate, duration) {
         tone[f]=mag[k];pitch[f]=k;
       }
     }
+    // Track amplitude across adjacent bins. A sustained note can oscillate
+    // between FFT bins without a fresh attack (vibrato).
+    let power=0, local=0;
+    for(let i=1;i<N/2;i++){
+      const bin=Math.expm1(mag[i])**2;
+      power+=bin;
+      if(pitch[f] && Math.abs(i-pitch[f])<=3)local+=bin;
+    }
+    amplitude[f]=Math.sqrt(power);
+    tonal[f]=local/(power||1);
     let kick = 0, body = 0, air = 0;
     for (let i = 1; i < N / 2; i++) {
       // Compare against neighboring bins too, suppressing glissando/vibrato.
@@ -84,6 +95,11 @@ function extract(input, rate, duration) {
   const events = [];
   for (let f = 1; f < count - 1; f++) {
     if (flux[f] < 0.18 || flux[f] < flux[f - 1] || flux[f] <= flux[f + 1]) continue;
+    if(tonal[f]>.92 && f>=5){
+      const edge=Math.abs(pitch[f]-pitch[f-4])>3;
+      const soft=amplitude[f]<1.35*amplitude[f-4];
+      if(!edge && soft)continue;
+    }
     const a = Math.max(0, f - 35), b = Math.min(count, f + 36);
     let sum = 0, strongest = 0;
     for (let i = a; i < b; i++) {
@@ -116,18 +132,26 @@ function extract(input, rate, duration) {
     }
     if(stable<5)continue;
     const attack=peak-Math.min(tone[f-1],tone[f-2],tone[f-3])>.8;
-    const step=past<=1 && Math.abs(pitch[f]-pitch[f-4])>=2;
+    const step=past<=1 && Math.abs(pitch[f]-pitch[f-4])>=3;
     if(!attack&&!step)continue;
     prior=f;
     let onset=f;
     while(onset>f-4 && Math.abs(pitch[onset-1]-pitch[f])<=1 && tone[onset-1]<tone[onset])onset--;
     const t=onset/FRAME-.004;
-    while(cursor<events.length && events[cursor].t<t-.075)cursor++;
+    let tail=f+1;
+    while(tail<count && tail-f<160 && tone[tail]>.95 &&
+          Math.abs(pitch[tail]-pitch[f])<=3)tail++;
+    const sustain=(tail-f)/FRAME;
+    // Keep separate candidates when a drum and a tone are syncopated.
+    // Only merge genuinely simultaneous attacks.
+    while(cursor<events.length && events[cursor].t<t-.032)cursor++;
     const near=events[cursor];
-    if(near && near.t<t+.075){
+    if(near && near.t<=t+.032){
       near.melodic=true;
-      if(near.low<.35 && near.t>t+.03)near.t=t;
-    }else melodic.push({t,strength:.55,low:0,melodic:true});
+      near.sustain=sustain;
+      near.pitch=pitch[f];
+      near.voiceTime=t;
+    }else melodic.push({t,strength:.55,low:0,melodic:true,sustain,pitch:pitch[f]});
   }
   return events.concat(melodic).sort((a,b)=>a.t-b.t);
 }
@@ -185,7 +209,7 @@ function accents(events, bpm, duration) {
   }
 }
 
-function chart(events, duration, level) {
+function chart(events, duration, level, mode) {
   const spacing = [0.38, 0.24, 0.165, 0.125][level];
   const threshold = [0.63, 0.44, 0.30, 0.20][level];
   // Strongest events reserve space first, so a grace note can't steal a downbeat.
@@ -195,12 +219,12 @@ function chart(events, duration, level) {
   for (const e of events) {
     if (e.t < 1.35 || e.t > duration - 0.32 || e.rank < threshold) continue;
     const ms = Math.round(e.t * 1000);
-    const melodicGap=[.32,.18,.15,.125][level];
+    const melodicGap=[.32,.17,.145,.125][level];
     if ((e.melodic?melodicOccupied:occupied)[ms]) continue;
     const mr=Math.round(1000*melodicGap);
     melodicOccupied.fill(1,Math.max(0,ms-mr+1),ms+mr);
     const r = Math.round(1000 * Math.max(spacing, e.period * [0.78,0.39,0.27,0.19][level]));
-    const radius=e.melodic?mr:r;
+    const radius=e.melodic||mode==="Full"?mr:r;
     occupied.fill(1, Math.max(0, ms - radius + 1), ms + radius);
     selected.push(e);
   }
@@ -216,14 +240,15 @@ function chart(events, duration, level) {
     const previous = result.at(-1);
     if (previous && l === previous.l) l = (l + 1) % 3;
     if(t<freeAt[l])l=freeAt.indexOf(Math.min(...freeAt));
-    if (i >= 3 && t - lastSpecial >= 1.2) {
-      if (level >= 1 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
+    if ((i >= 3 || e.sustain>.49) && t - lastSpecial >= 1.2) {
+      if (e.sustain>.49 && after>.64) {
+        d=Math.floor(Math.min(1.35,after-.25,e.sustain)*100)/100;
+      } else if (i>=3 && level >= 1 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
           before > 0.40 && after > 0.40 && t>=freeAt[0] && t>=freeAt[2]) {
         freeAt[0]=t+.37;result.push({t,l:0,d,s}); l = 2; lastDouble = t;
-      } else if (level >= 2 && before > 0.22 && after > 0.32 && e.rank > 0.54 && e.low < 0.72) {
+      } else if (i>=3 && level >= 2 && before > 0.22 && after > 0.32 && e.rank > 0.54 && e.low < 0.72) {
         s = 'up';
-      } else if (after > 0.69 && after < 2.5 && e.rank > 0.65) {
-        d = Math.floor(Math.min(after - 0.25, 1.3) * 100) / 100;
+
       }
       if (s || d || lastDouble === t) lastSpecial = t;
     }
@@ -233,17 +258,42 @@ function chart(events, duration, level) {
   return result;
 }
 
-export function analyze(samples, rate) {
+// Reward groups of equally spaced melodic onsets. The ranking controls
+// competition for playable space only. Never quantize the note time.
+function rankMode(events,mode){
+  const tones=events.filter(e=>e.melodic);
+  for(let i=0;i<tones.length-2;i++){
+    const a=tones[i], b=tones[i+1], c=tones[i+2];
+    const gap=b.t-a.t;
+    if(gap<.145 || gap>.8 || Math.abs(c.t-b.t-gap)>.057)continue;
+    a.phrase=b.phrase=c.phrase=true;
+  }
+  for(const e of events){
+    if(mode==='Bass'){
+      e.rank*=.36+1.14*e.low;
+    }else if(mode==='Vocals'){
+      if(e.melodic){
+        e.t=e.voiceTime??e.t;
+        e.rank+=e.phrase?2.3:1.3;
+      }else e.rank*=.48;
+    }else{
+      if(e.phrase)e.rank+=1.24;
+      if(mode==='Full')e.rank*=1.34;
+    }
+  }
+}
+export function analyze(samples, rate, mode='Adaptive') {
   if (!Number.isFinite(rate) || rate < 8000 || rate > 384000)
     throw new RangeError('Unsupported sample rate');
   const duration = Math.min(300, samples.length / rate);
   const events = extract(samples, rate, duration);
   const bpm = events.length >= 4 ? pulse(events, 0, events.length, 0) : 0;
   accents(events, bpm || 120, duration);
+  rankMode(events,mode);
   events.sort((a,b) => b.rank - a.rank || a.t - b.t);
   const charts = {};
   ['Easy','Normal','Hard','Expert'].forEach((name,i) => {
-    charts[name] = chart(events, duration, i);
+    charts[name] = chart(events, duration, i, mode);
   });
-  return {version:2, bpm, charts};
+  return {version:3, mode, bpm, charts};
 }

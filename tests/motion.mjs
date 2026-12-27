@@ -33,3 +33,37 @@ for(const fps of [60,90,120]){
  console.log(fps,'Hz',Math.min(...steps).toFixed(2),Math.max(...steps).toFixed(2),'px/frame',rect.w.toFixed(0),rect.h.toFixed(0))
  game.stop()
 }
+
+// Practice uses audio time, preserves no-fail behavior and reports misses.
+let result,pauseRequested=false
+ctx.currentTime=0
+ctx.outputLatency=.1
+const notes=[1,3,4,5,6].map(t=>({t,l:0,d:0,s:''}))
+notes[3].d=.5
+notes[4].s='up'
+const practice=play({canvas,ctx,buffer:{duration:7},notes,difficulty:'Hard',
+  practice:true,from:2,speed:.5,onEnd:r=>result=r,onPause:()=>pauseRequested=true})
+function elapsed(t){
+  ctx.currentTime=.1+(t-2)*2
+  frame(ctx.currentTime*1000)
+}
+function key(type,code='KeyD'){
+  window.dispatchEvent(Object.assign(new Event(type),{code}))
+}
+key('keydown','Escape')
+assert.ok(pauseRequested)
+elapsed(3);key('keydown');key('keyup')
+elapsed(4.5)
+assert.equal(result,undefined)
+elapsed(5);key('keydown')
+elapsed(5.25);key('keyup')
+elapsed(6.05);key('keydown');key('keyup')
+elapsed(7)
+assert.deepEqual(result.counts,[1,0,2,0,1])
+assert.equal(result.late,1)
+assert.equal(result.accuracy,62.5)
+assert.equal(result.combo,2)
+assert.equal(result.at,7)
+assert.equal(result.reason,'Practice complete')
+practice.stop()
+console.log('PASS: practice speed, output delay, Escape, misses, partial hold, swipe, accuracy')
