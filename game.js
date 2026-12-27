@@ -49,7 +49,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   }
   let floor=begin
   const time=()=>paused?position:Math.max(floor,(ctx.currentTime-start-delay)*rate())
-  const judge=()=>time()-shift*rate()
+  const judge=()=>paused?position-shift*rate():(ctx.currentTime-start-delay-shift)*rate()
   const finishAt=()=>start+length/rate()
   const snapshot=(reason='')=>({
     score,combo:bestCombo,hits,accuracy:hits+counts[4]?Math.round(sum/(hits+counts[4])*10000)/100:0,stars,
@@ -82,7 +82,10 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     position=Math.max(0,Math.min(length-.001,time()))
     paused=true;silence();cancelAnimationFrame(frame)
     // A system interruption cancels touch pointers. Grade interrupted holds by duration.
-    for(const i of pressed.values()) if(!notes[i.index].s) release(i)
+    for(const i of pressed.values()){
+      if(notes[i.index].s)hit(i,3)
+      else release(i)
+    }
     pressed.clear()
     onProgress(snapshot())
   }
@@ -117,6 +120,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       return
     }
     const result=snapshot(reason)
+    onProgress(result)
     ended=true;cancelAnimationFrame(frame);queued?.stop();abort.abort()
     draw(judge(),true);scratch()
     timer=setTimeout(()=>{stop();onEnd(result)},475)
@@ -135,7 +139,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     combo++;bestCombo=Math.max(bestCombo,combo)
     if(delta<-.04)early++
     if(delta>.04)late++
-    detail=minimumGrade?'SHORT HOLD':a>.04?(delta<0?'EARLY ':'LATE ')+Math.round(1000*a)+' ms':combo%25===0?combo+' STREAK':''
+    detail=minimumGrade?(notes[index].s?'INTERRUPTED':'SHORT HOLD'):a>.04?(delta<0?'EARLY ':'LATE ')+Math.round(1000*a)+' ms':combo%25===0?combo+' STREAK':''
     score=roundBase+Math.round(earned*1e6/notes.length)
     recent=ctx.currentTime;lane=notes[index].l
     label=['PERFECT+','PERFECT','GREAT','GOOD'][grade]

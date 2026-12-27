@@ -44,7 +44,7 @@ function io(names,fn,write=false){
 const get=(k,id)=>io(k,o=>o(k).get(id))
 const put=(k,id,v)=>io(k,o=>o(k).put(v,id),true)
 function save(){
- const state={id:cur.id,level,offset,records,waiting,focusMode,intro}
+ const state={savedAt:Date.now(),id:cur.id,level,offset,records,waiting,focusMode,intro}
  try{localStorage.setItem('bf-prefs',JSON.stringify(state))}catch{if(!db)toast('Storage unavailable. Export your records before closing.')}
  put('prefs','state',state).catch(()=>toast('Storage full. Export your scores.'))
 }
@@ -58,12 +58,17 @@ function apply(p){
  records=p.records||{};waiting=p.waiting||[]
 }
 async function boot(){
+ let latest
  try{
  db=await openStore()
  songs.push(...await io('songs',o=>o('songs').getAll()))
- apply(await get('prefs','state'))
+ latest=await get('prefs','state')
  }catch{toast('Temporary mode. Use a browser with local storage to keep songs.')}
- try{const s=localStorage.getItem('bf-prefs');if(s)apply(JSON.parse(s))}catch{}
+ try{
+ const local=JSON.parse(localStorage.getItem('bf-prefs'))
+ if(local&&(!latest||(local.savedAt||0)>=(latest.savedAt||0)))latest=local
+ }catch{}
+ apply(latest)
  render()
 }
 function render(target=page){
@@ -139,7 +144,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.5</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.5.1</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
@@ -284,13 +289,14 @@ async function start(session=null){
  records[k]={tries:(old.tries||0)+1,hits:(old.hits||0)+r.hits,clears:(old.clears||0)+(r.stars===3?1:0)}
  for(const f of ['score','combo','stars','crowns'])records[k][f]=Math.max(old[f]||0,r[f])
  records[k].accuracy=old.accuracy||0
- if(r.score>0&&r.score>=(old.score||0))records[k].accuracy=r.accuracy
+ if(r.score>(old.score||0))records[k].accuracy=r.accuracy
+ else if(r.score===old.score)records[k].accuracy=Math.max(records[k].accuracy,r.accuracy)
  save()
  }
  close();$('#stage').hidden=false;$('#app').hidden=true
  let last=-1,previousCrowns=-1
- game=play({canvas:$('canvas'),ctx,buffer,notes,difficulty:level,offset,practice:!!session,from:session?.from||0,speed:session?.speed||1,onPause:pause,
- onProgress:r=>{if(r.stars!==last||r.crowns!==previousCrowns||paused){last=r.stars;previousCrowns=r.crowns;checkpoint(r)}},
+ game=play({canvas:$('canvas'),ctx,buffer,notes,difficulty:level,offset,practice:!!session,from:session?Math.min(session.from,Math.max(0,notes.at(-1).t-1.35)):0,speed:session?.speed||1,onPause:pause,
+ onProgress:r=>{if(r.reason||r.stars!==last||r.crowns!==previousCrowns||paused){last=r.stars;previousCrowns=r.crowns;checkpoint(r)}},
  onEnd:r=>{
  checkpoint(r);leave()
  const best=!session&&r.score>(old.score||0)
@@ -298,7 +304,7 @@ async function start(session=null){
  const labels=['Perfect+','Perfect','Great','Good','Miss']
  show(`<div class="center results"><div class="tag">${session?'Practice complete':best?'New personal best':'Run ended'}</div>
  <h1>${num(r.score)}</h1><small class="ell">${esc(s.name)} · ${level} · ${focusMode}</small>
- <p>${esc(r.reason||'Finished')} at ${clock(lastSection)}${best?' · +'+num(r.score-(old.score||0)):''}</p>
+ <p>${esc(r.reason||'Finished')} at ${clock(session?Math.round(lastSection):lastSection)}${best?' · +'+num(r.score-(old.score||0)):''}</p>
  ${grid({'Accuracy':r.accuracy+'%','Combo':r.combo,'Progress':(r.stars===3?100:Math.floor(r.progress*100))+'%','Best score':num(rec().score)})}
  <div class="grades">${labels.map((l,i)=>'<div><b>'+num(r.counts?.[i])+'</b><small>'+l+'</small></div>').join('')}</div>
  <p>${num(r.early)} early · ${num(r.late)} late${session?' · Unranked':''}</p>
@@ -332,7 +338,11 @@ $('#restore').onchange=async e=>{
  for(const [k,r] of Object.entries(data.records)){
  if(!/^(demo|[a-f0-9]{64})-(Easy|Normal|Hard|Expert)(-(Vocals|Bass|Full))?$/.test(k))continue
  const next=records[k]||{}
- for(const f of ['score','stars','crowns','accuracy','tries','hits','clears','combo']){
+ if(Number.isFinite(r.score)&&Number.isFinite(r.accuracy)&&r.score>=(next.score||0)){
+   const retained=r.score===next.score?next.accuracy||0:0
+   next.accuracy=Math.max(retained,0,Math.min(100,r.accuracy))
+ }
+ for(const f of ['score','stars','crowns','tries','hits','clears','combo']){
  if(Number.isFinite(r[f]))next[f]=Math.max(next[f]||0,Math.min(({stars:3,crowns:3,accuracy:100})[f]||1e12,r[f]))
  }
  records[k]=next
@@ -372,4 +382,11 @@ modal.oncancel=e=>{if(paused||busy)e.preventDefault()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&game){clearTimeout(resumeTimer);paused=false;pause()}})
 try{demo.fav=localStorage.getItem('bf-demo')==='true'}catch{}
 boot()
-if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>toast('Offline cache unavailable'))
+if('serviceWorker' in navigator&&location.protocol.startsWith('http')){
+ const sw=navigator.serviceWorker
+ if(sw.controller)sw.addEventListener('controllerchange',()=>{
+   if(!game&&!busy&&!processing&&!modal.open&&page==='home')location.reload()
+   else toast('Update ready. Reopen BeatFlow after this session.')
+ },{once:true})
+ sw.register('./sw.js',{updateViaCache:'none'}).catch(()=>toast('Offline cache unavailable'))
+}
