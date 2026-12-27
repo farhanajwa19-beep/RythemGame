@@ -35,3 +35,16 @@ export function wordNotes(times,duration){
   }
   return result
 }
+
+// Preserve every saved word. Reserve space on both sides before adding
+// only prominent transients, strongest first, in the remaining gaps.
+export function blendWords(times,mainTimes,duration,level){
+  const starts=wordNotes(times,duration).map(n=>n.t)
+  const spacing={Easy:.68,Normal:.48,Hard:.40,Expert:.35}[level]
+  const pulses=[]
+  for(const t of mainTimes){
+    if(t<1.35||t>duration-.32||starts.some(x=>Math.abs(x-t)<.36))continue
+    if(pulses.every(x=>Math.abs(t-x)>=spacing-.02))pulses.push(t)
+  }
+  return wordNotes([...starts,...pulses],duration)
+}

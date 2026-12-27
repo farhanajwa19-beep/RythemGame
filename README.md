@@ -25,3 +25,7 @@ Run `python3 bundle.py && node tests/smoke.mjs` from the repository root with No
 Open Word sync on Home to scan English vocals or import Enhanced LRC or JSON (an array of word start times in seconds, or words with numeric start fields). The optional scan downloads Transformers.js from jsDelivr and Whisper Tiny English from Hugging Face. It uses local WebAssembly, has no upload step and can mistake instruments for words or skip singing. Keep the original timing file. Timings are stored locally per song, outside the scores backup. Vocals uses a single tap per timestamp for all difficulties, merging fragments under 95 ms. Select Use vocal estimates instead to clear that song's custom timing. Unscanned songs use sparse acoustic estimates. Full retains denser percussion.
 
 Run node tests/words.mjs to check imported start times and sparse melodic taps over fast percussion.
+
+## Vocal and beat layers
+
+Adaptive uses saved word timings plus prominent drum hits in gaps. Without timings, it estimates the melody. Main beats targets strong percussion alone. Vocals keeps saved timing taps alone, or estimated melodic attacks when timings are absent. Open the focus menu to keep the beginning of an individual song free of tiles. This setting leaves playback unchanged. Use node tests/layers.mjs to check faint intro suppression and combined charts.

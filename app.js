@@ -1,5 +1,5 @@
 import {play} from './game.js'
-import {readStarts,wordNotes} from './words.js'
+import {readStarts,wordNotes,blendWords} from './words.js'
 const $=s=>document.querySelector(s), main=$('main'), modal=$('dialog')
 const paths={
  wave:'M2 10v4m5-9v14M12 2v20M17 6v12m5-9v6',
@@ -16,7 +16,7 @@ const num=n=>(n||0).toLocaleString('en-US'),clock=t=>Math.floor(t/60)+':'+String
 const levels=['Easy','Normal','Hard','Expert']
 const demo={id:'demo',name:'Neon Drift',artist:'BeatFlow Originals',duration:32,bpm:120}
 let songs=[demo],cur=demo,level='Normal',offset=0,records={},page='home',ctx,db,game,busy=false,paused=false,cache,toastTimer,filter='',fav=false,waiting=[],queue=[],processing=false,added=0,skipped=0,errors=[]
-const modes=['Adaptive','Vocals','Bass','Full']
+const modes=['Adaptive','Vocals','Main','Bass','Full']
 let focusMode='Adaptive',intro=true,resumeTimer,training=null,lastSection=0
 const keyFor=(s,l)=>s.id+'-'+l+(focusMode==='Adaptive'?'':'-'+focusMode)
 const recordKey=()=>keyFor(cur,level)
@@ -66,6 +66,10 @@ async function boot(){
  db=await openStore()
  songs.push(...await io('songs',o=>o('songs').getAll()))
  latest=await get('prefs','state')
+ if(db.transaction){
+   const skips=await get('prefs','introSkips')||{}
+   for(const s of songs)s.introSkip=skips[s.id]||0
+ }
  }catch{toast('Temporary mode. Use a browser with local storage to keep songs.')}
  try{
  const local=JSON.parse(localStorage.getItem('bf-prefs'))
@@ -148,7 +152,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.6</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.7</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
@@ -222,8 +226,8 @@ async function prepare(s){
  cache=null
  const blob=s===demo?await (await fetch('./demo.mp3')).blob():s.file||await get('audio',s.id)
  const buffer=await audio().decodeAudioData(await blob.arrayBuffer())
+ const timing=['Adaptive','Vocals'].includes(focusMode)?await get('charts',wordId()):null
  if(focusMode==='Vocals'){
-   const timing=await get('charts',wordId())
    if(timing?.times?.length){
      const notes=wordNotes(timing.times,buffer.duration)
      if(notes.length)return cache={id:s.id,buffer,mode:focusMode,chart:{mode:focusMode,charts:Object.fromEntries(levels.map(l=>[l,notes]))}}
@@ -231,9 +235,12 @@ async function prepare(s){
  }
  const chartId=keyFor(s,'chart')
  let chart=await get('charts',chartId)
- if(chart?.version!==4){
+ if(chart?.version!==5){
  chart=await analyzeBuffer(buffer)
  await put('charts',chartId,chart).catch(()=>toast('Could not cache chart'))
+ }
+ if(focusMode==='Adaptive'&&timing?.times?.length){
+   chart={...chart,charts:Object.fromEntries(levels.map(l=>[l,blendWords(timing.times,chart.mainTimes,Math.min(300,buffer.duration),l)]))}
  }
  if(s.bpm!==chart.bpm){s.bpm=chart.bpm;if(s!==demo)put('songs',s.id,s).catch(()=>{})}
  return cache={id:s.id,buffer,chart,mode:focusMode}
@@ -241,7 +248,7 @@ async function prepare(s){
 let scanner, scanToken=0
 const wordId=()=>cur.id+'-words'
 function wordMenu(){
- show('<div class="split"><h2>Word sync</h2>'+circle('close','close','Close')+'</div><p class="ell">'+esc(cur.name)+'</p><p>One tap per timed word. No drum fills. Very close fragments under 95 ms merge. Saved timings apply in Vocals on all difficulties.</p>'+
+ show('<div class="split"><h2>Word sync</h2>'+circle('close','close','Close')+'</div><p class="ell">'+esc(cur.name)+'</p><p>One tap per timed word. No drum fills. Very close fragments under 95 ms merge. Vocals uses just those taps. Adaptive adds prominent beats in gaps.</p>'+
  btn('scan','Scan English vocals · Beta','cta')+
  '<p>Downloads the speech model and runtime from Hugging Face and jsDelivr. Processing runs on this device and may take several minutes. Singing and instruments can confuse the detector.</p>'+
  btn('timestamps','Import word timings')+'<p>Enhanced LRC or JSON word starts in seconds. Line-only lyrics lack word timing.</p>'+
@@ -252,8 +259,8 @@ async function keepWords(times,source){
  if(!notes.length)throw Error('No usable word starts found. Try word-level timestamps or vocal estimates.')
  if(!db)throw Error('Local storage unavailable. Reopen BeatFlow in Chrome.')
  await put('charts',wordId(),{times:notes.map(n=>n.t),source})
- cache=null;focusMode='Vocals';save();render('home')
- show('<h2>'+notes.length+' word taps</h2><p>'+esc(cur.name)+' · '+source+'. Timings saved locally. Try practice to check the alignment.</p>'+btn('practice','Practice','cta')+btn('close','Done'))
+ cache=null;focusMode='Adaptive';save();render('home')
+ show('<h2>'+notes.length+' word taps</h2><p>'+esc(cur.name)+' · '+source+'. Adaptive adds prominent beats between phrases. Select Vocals for words alone.</p>'+btn('practice','Practice','cta')+btn('close','Done'))
 }
 function wordError(e){
  show('<h2>Word sync unavailable</h2><p>'+esc(e.message)+'</p>'+btn('close','Keep current timing','cta')+btn('words','Back'))
@@ -301,8 +308,14 @@ async function scan(){
 }
 
 function focusMenu(){
- const descriptions=['Favor melody and leave room around phrases','Sparse melody estimates or saved word timings','Follow low drums and bass attacks','Include more percussion and melodic detail']
- show('<div class="split"><h2>Beat focus</h2>'+circle('close','close','Close')+'</div><p>Each focus keeps separate records. Choose Word sync to follow individual words.</p>'+btn('words','Word sync','cta')+modes.map((m,i)=>btn(m,'<span>'+m+'<small>'+descriptions[i]+'</small></span>','alt mode '+(focusMode===m?'on':''))).join(''))
+ const descriptions=['Words or melody with prominent beats in gaps','Saved words alone, or estimated melody','Prominent drum hits without melody tiles','Follow low drums and bass attacks','Include more percussion and melodic detail']
+ show('<div class="split"><h2>Beat focus</h2>'+circle('close','close','Close')+'</div><p>Each focus keeps separate records. Word sync adds timed words to Adaptive and Vocals.</p>'+btn('words','Word sync','cta')+modes.map((m,i)=>btn(m,'<span>'+(m==='Main'?'Main beats':m)+'<small>'+descriptions[i]+'</small></span>','alt mode '+(focusMode===m?'on':''))).join('')+
+ '<p>Keep this song’s intro clear until <b id="introClock">'+clock(cur.introSkip||0)+'</b>. Audio still plays from the start.</p><input aria-label="No tiles before" id="introSkip" type="range" min="0" max="'+Math.max(0,Math.floor(Math.min(cur.duration,300)-1))+'" step="1" value="'+(cur.introSkip||0)+'">'+btn('close','Done'))
+ $('#introSkip').oninput=e=>{$('#introClock').textContent=clock(+e.target.value)}
+ $('#introSkip').onchange=e=>{
+   cur.introSkip=+e.target.value
+   put('prefs','introSkips',Object.fromEntries(songs.filter(s=>s.introSkip).map(s=>[s.id,s.introSkip]))).catch(()=>toast('Could not save intro setting'))
+ }
 }
 function practiceMenu(seconds=0){
  const limit=Math.max(0,Math.floor(Math.min(300,cur.duration)-2))
@@ -354,8 +367,9 @@ async function start(session=null){
  show('<h2>Getting ready</h2><p>Loading audio and finding the beat…</p>')
  try{
  await audio().resume()
- const {buffer,chart}=await prepare(s),notes=chart.charts[level]
+ const {buffer,chart}=await prepare(s),notes=chart.charts[level].filter(n=>n.t>=(s.introSkip||0))
  if(!notes?.length){
+   if(s.introSkip){leave();show('<h2>No tiles after intro</h2><p>Move the first tile limit earlier or choose another focus.</p>'+btn('focus','Beat focus','cta')+btn('close','Back'));return}
    leave()
    const fallback=focusMode!=='Adaptive'
    show('<h2>No playable notes</h2><p>'+focusMode+' on '+level+' found too few clear beats. '+(fallback?'Try Adaptive to include other sounds.':'Try a different difficulty or track.')+'</p>'+(fallback?btn('adaptiveRetry','Try Adaptive','cta'):'')+btn('close','Back'))
@@ -414,7 +428,7 @@ $('#restore').onchange=async e=>{
  }
  if(data.version!==1||!data.records)throw Error()
  for(const [k,r] of Object.entries(data.records)){
- if(!/^(demo|[a-f0-9]{64})-(Easy|Normal|Hard|Expert)(-(Vocals|Bass|Full))?$/.test(k))continue
+ if(!/^(demo|[a-f0-9]{64})-(Easy|Normal|Hard|Expert)(-(Vocals|Main|Bass|Full))?$/.test(k))continue
  const next=records[k]||{}
  if(Number.isFinite(r.score)&&Number.isFinite(r.accuracy)&&r.score>=(next.score||0)){
    const retained=r.score===next.score?next.accuracy||0:0
