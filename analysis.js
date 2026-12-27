@@ -216,15 +216,29 @@ function chart(events, duration, level, mode) {
   const occupied = new Uint8Array(Math.ceil(duration * 1000) + 1);
   const melodicOccupied=occupied.slice();
   const selected = [];
+  // Reserve the entire sung phrase, including space between successive attacks.
+  // Fallback pulses must be strong, sparse and outside that reservation.
+  const vocal=mode==='Vocals', adaptive=mode==='Adaptive'
+  const protectedMs=new Uint8Array(occupied.length)
+  if(vocal||adaptive){
+    for(const e of events){
+      if(!e.melodic||e.sustain<.055)continue
+      const pad=vocal?1.55:.56
+      protectedMs.fill(1,Math.max(0,Math.floor((e.t-pad)*1000)),
+        Math.ceil((e.t+(e.sustain||0)+pad)*1000))
+    }
+  }
   for (const e of events) {
     if (e.t < 1.35 || e.t > duration - 0.32 || e.rank < threshold) continue;
     const ms = Math.round(e.t * 1000);
+    if(!e.melodic && protectedMs[ms])continue
+    if(vocal&&!e.melodic && (e.strength<.48||e.beat<.18))continue
     const melodicGap=[.32,.17,.145,.125][level];
     if ((e.melodic?melodicOccupied:occupied)[ms]) continue;
     const mr=Math.round(1000*melodicGap);
     melodicOccupied.fill(1,Math.max(0,ms-mr+1),ms+mr);
     const r = Math.round(1000 * Math.max(spacing, e.period * [0.78,0.39,0.27,0.19][level]));
-    const radius=e.melodic||mode==="Full"?mr:r;
+    const radius=vocal&&!e.melodic?Math.max(760,r):e.melodic||mode==="Full"?mr:r;
     occupied.fill(1, Math.max(0, ms - radius + 1), ms + radius);
     selected.push(e);
   }
@@ -240,10 +254,10 @@ function chart(events, duration, level, mode) {
     const previous = result.at(-1);
     if (previous && l === previous.l) l = (l + 1) % 3;
     if(t<freeAt[l])l=freeAt.indexOf(Math.min(...freeAt));
-    if ((i >= 3 || e.sustain>.49) && t - lastSpecial >= 1.2) {
+    if (!vocal && !(adaptive && e.melodic && !e.sustain) && (i >= 3 || e.sustain>.49) && t - lastSpecial >= 1.2) {
       if (e.sustain>.49 && after>.64) {
         d=Math.floor(Math.min(1.35,after-.25,e.sustain)*100)/100;
-      } else if (i>=3 && level >= 1 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
+      } else if (!(adaptive&&e.melodic) && i>=3 && level >= 1 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
           before > 0.40 && after > 0.40 && t>=freeAt[0] && t>=freeAt[2]) {
         freeAt[0]=t+.37;result.push({t,l:0,d,s}); l = 2; lastDouble = t;
       } else if (i>=3 && level >= 2 && before > 0.22 && after > 0.32 && e.rank > 0.54 && e.low < 0.72) {
@@ -275,8 +289,9 @@ function rankMode(events,mode){
       if(e.melodic){
         e.t=e.voiceTime??e.t;
         e.rank+=e.phrase?2.3:1.3;
-      }else e.rank*=.48;
+      }else e.rank*=.82;
     }else{
+      if(mode==='Adaptive'&&e.melodic)e.t=e.voiceTime??e.t;
       if(e.phrase)e.rank+=1.24;
       if(mode==='Full')e.rank*=1.34;
     }
@@ -295,5 +310,5 @@ export function analyze(samples, rate, mode='Adaptive') {
   ['Easy','Normal','Hard','Expert'].forEach((name,i) => {
     charts[name] = chart(events, duration, i, mode);
   });
-  return {version:3, mode, bpm, charts};
+  return {version:4, mode, bpm, charts};
 }

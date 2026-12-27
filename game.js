@@ -380,6 +380,8 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     if(round&&ctx.currentTime-flash<1)text('ENCORE  ×'+rate().toFixed(1),w/2,h*.194,18*ui,'white')
   }
   bind(window,'resize',resize);resize()
-  start=ctx.currentTime-begin/rate();source=schedule(0,ctx.currentTime,begin);tick()
+  // Let the first word reach the line even when the singer enters at 0:00.
+  const lead=notes[0].word?Math.max(0,1.2-(notes[0].t-begin)/rate()):0
+  start=ctx.currentTime+lead-begin/rate();source=schedule(0,ctx.currentTime+lead,begin);tick()
   return {stop,pause,resume}
 }

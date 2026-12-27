@@ -123,3 +123,8 @@ run("focusMode='Bass';cache={id:cur.id,mode:focusMode,buffer:{},chart:{charts:{N
 await run('start()')
 assert.match(elem('dialog').innerHTML,/Try Adaptive/)
 console.log('PASS: save clock, tied timestamps, empty bass chart recovery')
+run("io=async k=>k==='charts'?{times:[0,.24,.87,2.33]}:undefined;focusMode='Vocals';cache=null")
+await run('prepare(cur)')
+assert.equal(run('cache.chart.charts.Normal.length'),4)
+assert.equal(run('cache.chart.charts.Expert[2].t'),.87)
+console.log('PASS: saved word starts take priority in Vocals')

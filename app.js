@@ -1,4 +1,5 @@
 import {play} from './game.js'
+import {readStarts,wordNotes} from './words.js'
 const $=s=>document.querySelector(s), main=$('main'), modal=$('dialog')
 const paths={
  wave:'M2 10v4m5-9v14M12 2v20M17 6v12m5-9v6',
@@ -89,7 +90,7 @@ function render(target=page){
  <div class="seg">${levels.map(l=>btn(l,l,l===level?'on':'')).join('')}</div>
  <div class="summary"><div><label>Best score</label><strong>${num(r.score)}</strong></div><div><label>${r.crowns?'Crowns':'Stars'}</label><strong class="stars">${r.crowns?'♛'.repeat(r.crowns):'★'.repeat(r.stars||0)+'☆'.repeat(3-(r.stars||0))}</strong></div></div>
  ${btn('start',icon('play',true)+' PLAY','cta big')}
- <div class="extras">${btn('focus',icon('wave')+focusMode,'')}${btn('practice','Practice','')}</div>`
+ <div class="extras">${btn('focus',icon('wave')+focusMode,'')}${btn('words','Word sync','')}${btn('practice','Practice','')}</div>`
 }
 function library(){
  main.innerHTML=`<div class="split libTitle"><h1>Library</h1>${btn('files',icon('plus')+' Import audio','importAudio')}</div>
@@ -147,7 +148,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.5.2</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.6</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
@@ -221,18 +222,87 @@ async function prepare(s){
  cache=null
  const blob=s===demo?await (await fetch('./demo.mp3')).blob():s.file||await get('audio',s.id)
  const buffer=await audio().decodeAudioData(await blob.arrayBuffer())
+ if(focusMode==='Vocals'){
+   const timing=await get('charts',wordId())
+   if(timing?.times?.length){
+     const notes=wordNotes(timing.times,buffer.duration)
+     if(notes.length)return cache={id:s.id,buffer,mode:focusMode,chart:{mode:focusMode,charts:Object.fromEntries(levels.map(l=>[l,notes]))}}
+   }
+ }
  const chartId=keyFor(s,'chart')
  let chart=await get('charts',chartId)
- if(chart?.version!==3){
+ if(chart?.version!==4){
  chart=await analyzeBuffer(buffer)
  await put('charts',chartId,chart).catch(()=>toast('Could not cache chart'))
  }
  if(s.bpm!==chart.bpm){s.bpm=chart.bpm;if(s!==demo)put('songs',s.id,s).catch(()=>{})}
  return cache={id:s.id,buffer,chart,mode:focusMode}
 }
+let scanner, scanToken=0
+const wordId=()=>cur.id+'-words'
+function wordMenu(){
+ show('<div class="split"><h2>Word sync</h2>'+circle('close','close','Close')+'</div><p class="ell">'+esc(cur.name)+'</p><p>One tap per timed word. No drum fills. Very close fragments under 95 ms merge. Saved timings apply in Vocals on all difficulties.</p>'+
+ btn('scan','Scan English vocals · Beta','cta')+
+ '<p>Downloads the speech model and runtime from Hugging Face and jsDelivr. Processing runs on this device and may take several minutes. Singing and instruments can confuse the detector.</p>'+
+ btn('timestamps','Import word timings')+'<p>Enhanced LRC or JSON word starts in seconds. Line-only lyrics lack word timing.</p>'+
+ btn('autoVoice','Clear word sync and use estimates'))
+}
+async function keepWords(times,source){
+ const notes=wordNotes(times,cur.duration)
+ if(!notes.length)throw Error('No usable word starts found. Try word-level timestamps or vocal estimates.')
+ if(!db)throw Error('Local storage unavailable. Reopen BeatFlow in Chrome.')
+ await put('charts',wordId(),{times:notes.map(n=>n.t),source})
+ cache=null;focusMode='Vocals';save();render('home')
+ show('<h2>'+notes.length+' word taps</h2><p>'+esc(cur.name)+' · '+source+'. Timings saved locally. Try practice to check the alignment.</p>'+btn('practice','Practice','cta')+btn('close','Done'))
+}
+function wordError(e){
+ show('<h2>Word sync unavailable</h2><p>'+esc(e.message)+'</p>'+btn('close','Keep current timing','cta')+btn('words','Back'))
+}
+$('#timings').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return
+ e.target.value='';busy=true
+ try{if(f.size>3000000)throw Error('Choose a small timing file.');await keepWords(readStarts(await f.text()),'Imported')}
+ catch(e){wordError(e)}finally{busy=false;drain()}
+}
+async function scan(){
+ const token=++scanToken
+ busy=true;cache=null
+ show('<h2>Finding word starts</h2><p id="step">Preparing audio and loading the on-device model…</p>'+btn('cancelScan','Cancel'))
+ try{
+   const blob=cur===demo?await (await fetch('./demo.mp3')).blob():cur.file||await get('audio',cur.id)
+   const offline=new OfflineAudioContext(1,1,16000)
+   const b=await offline.decodeAudioData(await blob.arrayBuffer())
+   if(token!==scanToken)return
+   const samples=new Float32Array(Math.min(b.length,300*16000))
+   for(let ch=0;ch<b.numberOfChannels;ch++){
+     const a=b.getChannelData(ch)
+     for(let i=0;i<samples.length;i++)samples[i]+=a[i]/b.numberOfChannels
+   }
+   const starts=await new Promise((ok,no)=>{
+     const w=new Worker('./speech.js',{type:'module'})
+     scanner={w,no}
+     w.onerror=()=>no(Error('Could not start the local speech engine. Check your connection.'))
+     w.onmessage=({data})=>{
+       if(data.error)no(Error(data.error))
+       else if(data.starts)ok(data.starts)
+       else $('#step').textContent='Analyzing on this device · '+data.progress+'%'
+     }
+     w.postMessage(samples,[samples.buffer])
+   })
+   if(token===scanToken){
+     if(starts.length)await keepWords(starts,'English scan')
+     else{
+       focusMode='Vocals';cache=null;save();render('home')
+       show('<h2>No words detected</h2><p>Using saved timings if available, otherwise sparse vocal estimates and backup beats.</p>'+btn('close','Done','cta'))
+     }
+   }
+ }catch(e){if(token===scanToken)wordError(e)}
+ finally{if(token===scanToken){scanner?.w.terminate();scanner=null;busy=false;drain()}}
+}
+
 function focusMenu(){
- const descriptions=['Balance rhythm and melody','Favor repeated pitches and sung phrases','Follow low drums and bass attacks','Include more percussion and melodic detail']
- show('<div class="split"><h2>Beat focus</h2>'+circle('close','close','Close')+'</div><p>Each focus keeps separate records. Vocals estimates melody from the full mix.</p>'+modes.map((m,i)=>btn(m,'<span>'+m+'<small>'+descriptions[i]+'</small></span>','alt mode '+(focusMode===m?'on':''))).join(''))
+ const descriptions=['Favor melody and leave room around phrases','Sparse melody estimates or saved word timings','Follow low drums and bass attacks','Include more percussion and melodic detail']
+ show('<div class="split"><h2>Beat focus</h2>'+circle('close','close','Close')+'</div><p>Each focus keeps separate records. Choose Word sync to follow individual words.</p>'+btn('words','Word sync','cta')+modes.map((m,i)=>btn(m,'<span>'+m+'<small>'+descriptions[i]+'</small></span>','alt mode '+(focusMode===m?'on':''))).join(''))
 }
 function practiceMenu(seconds=0){
  const limit=Math.max(0,Math.floor(Math.min(300,cur.duration)-2))
@@ -359,11 +429,19 @@ $('#restore').onchange=async e=>{
  }catch{toast('Choose a valid '+(mode==='spotify'?'YourLibrary':'BeatFlow scores')+' JSON file.');close()}
 }
 document.addEventListener('click',e=>{
- const b=e.target.closest('button');if(!b||busy)return
+ const b=e.target.closest('button');if(!b)return
+ if(busy){if(b.dataset.a==='cancelScan'){scanToken++;scanner?.w.terminate();scanner?.no(Error('Cancelled'));scanner=null;busy=false;wordMenu();drain()}return}
  const a=b.dataset.a,s=songs[+b.dataset.n]
  if(levels.includes(a)){level=a;save();render();return}
  if(modes.includes(a)){focusMode=a;close();save();render();return}
  switch(a){
+ case 'words':wordMenu();break
+ case 'scan':scan();break
+ case 'timestamps':$('#timings').click();break
+ case 'autoVoice':case 'estimates':
+   busy=true
+   put('charts',wordId(),null).then(()=>{cache=null;focusMode='Vocals';save();close();render('home')}).catch(wordError).finally(()=>busy=false)
+   break
  case 'adaptiveRetry':focusMode='Adaptive';save();render();start(training);break
  case 'focus':focusMenu();break
  case 'practice':practiceMenu();break
