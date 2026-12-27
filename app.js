@@ -43,8 +43,10 @@ function io(names,fn,write=false){
 }
 const get=(k,id)=>io(k,o=>o(k).get(id))
 const put=(k,id,v)=>io(k,o=>o(k).put(v,id),true)
+let saveClock=0
 function save(){
- const state={savedAt:Date.now(),id:cur.id,level,offset,records,waiting,focusMode,intro}
+ saveClock=Math.max(saveClock+1,Date.now())
+ const state={savedAt:saveClock,id:cur.id,level,offset,records,waiting,focusMode,intro}
  try{localStorage.setItem('bf-prefs',JSON.stringify(state))}catch{if(!db)toast('Storage unavailable. Export your records before closing.')}
  put('prefs','state',state).catch(()=>toast('Storage full. Export your scores.'))
 }
@@ -66,8 +68,9 @@ async function boot(){
  }catch{toast('Temporary mode. Use a browser with local storage to keep songs.')}
  try{
  const local=JSON.parse(localStorage.getItem('bf-prefs'))
- if(local&&(!latest||(local.savedAt||0)>=(latest.savedAt||0)))latest=local
+ if(local&&(!latest||(local.savedAt||0)>(latest.savedAt||0)))latest=local
  }catch{}
+ saveClock=Math.max(saveClock,latest?.savedAt||0)
  apply(latest)
  render()
 }
@@ -144,7 +147,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.5.1</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.5.2</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Local progress</h2><p>Your music stays on this device. Export scores before clearing browser data or switching devices. Keep original audio files separately.</p>
@@ -282,7 +285,12 @@ async function start(session=null){
  try{
  await audio().resume()
  const {buffer,chart}=await prepare(s),notes=chart.charts[level]
- if(!notes?.length)throw Error('No playable beats found. Try another track.')
+ if(!notes?.length){
+   leave()
+   const fallback=focusMode!=='Adaptive'
+   show('<h2>No playable notes</h2><p>'+focusMode+' on '+level+' found too few clear beats. '+(fallback?'Try Adaptive to include other sounds.':'Try a different difficulty or track.')+'</p>'+(fallback?btn('adaptiveRetry','Try Adaptive','cta'):'')+btn('close','Back'))
+   return
+ }
  const old=rec()
  const checkpoint=r=>{
  if(session)return
@@ -356,6 +364,7 @@ document.addEventListener('click',e=>{
  if(levels.includes(a)){level=a;save();render();return}
  if(modes.includes(a)){focusMode=a;close();save();render();return}
  switch(a){
+ case 'adaptiveRetry':focusMode='Adaptive';save();render();start(training);break
  case 'focus':focusMenu();break
  case 'practice':practiceMenu();break
  case 'section':practiceMenu(lastSection);break
