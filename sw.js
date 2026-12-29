@@ -1,4 +1,4 @@
-const cacheName='beatflow-v80'
+const cacheName='beatflow-v90'
 const urls=['./','./index.html','./style.css','./app.js','./analysis.js','./game.js','./worker.js','./words.js','./sky.webp','./demo.mp3','./icon.png','./icon.svg','./manifest.webmanifest']
 self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(urls.map(url=>new Request(url,{cache:"reload"}))))))
 self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))

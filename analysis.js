@@ -37,7 +37,7 @@ function spectrum(signal, hz) {
   };
 }
 
-function extract(input, rate, duration) {
+function extract(input, rate, duration, light) {
   // Box-filter while reducing the input bandwidth. Preserve the exact timebase.
   const stride = Math.max(1, Math.round(rate / 12000)), hz = rate / stride;
   const data = new Float32Array(Math.floor(duration * hz));
@@ -52,13 +52,16 @@ function extract(input, rate, duration) {
   for (let i = 0; i < data.length; i++) data[i] /= peak;
   const fft = spectrum(data, hz);
   const count = Math.floor(duration * FRAME);
+  // Pack four envelopes per 10ms: low, mid, high and transient energy.
+  // Measurements reuse the chart FFT and do not depend on which notes survive.
+  const lows=new Float32Array(count)
   const flux = new Float32Array(count), bass = new Float32Array(count);
   let prev = new Float32Array(N / 2 + 1), mag = prev.slice();
   // Track narrow spectral peaks separately so a kick cannot drown out
   // a quieter pitch change or the next attack of a repeated sung note.
   const tone = new Float32Array(count), pitch = new Uint16Array(count);
   const amplitude = new Float32Array(count), tonal = new Float32Array(count);
-  const lo = Math.ceil(300*N/hz), hi = Math.min(N/2-2,Math.floor(1600*N/hz));
+  const lo = Math.ceil(165*N/hz), hi = Math.min(N/2-2,Math.floor(1600*N/hz));
   const impact=new Float32Array(count),midPower=new Float32Array(count);
   const low = Math.round(200 * N / hz);
   for (let f = 0; f < count; f++) {
@@ -66,6 +69,9 @@ function extract(input, rate, duration) {
     for(let k=lo;k<=hi;k++){
       if(mag[k]<=mag[k-1] || mag[k]<mag[k+1])continue;
       const prominence=mag[k]-.5*(mag[k-2]+mag[k+2]);
+      // Lower fundamentals overlap bass. Require harmonic support and a
+      // sustained pitched attack before letting them compete with a drum.
+      if(k*hz/N<300 && (Math.max(mag[k*2-1],mag[k*2],mag[k*2+1])<.58 || Math.max(mag[k*3-1],mag[k*3],mag[k*3+1])<.44))continue
       if(prominence>0.38 && mag[k]>tone[f]){
         tone[f]=mag[k];pitch[f]=k;
       }
@@ -76,6 +82,7 @@ function extract(input, rate, duration) {
     for(let i=1;i<N/2;i++){
       const bin=Math.expm1(mag[i])**2;
       power+=bin;
+      if(i<=low)lows[f]+=bin;
       if(i*hz/N<=2300)midPower[f]+=bin;
       // Linear rather than log energy keeps a quiet click from competing
       // with a real kick or snare just because it is locally isolated.
@@ -99,6 +106,21 @@ function extract(input, rate, duration) {
     bass[f] = kick;
     flux[f] = 2.6 * kick + body + 0.48 * air;
     const tmp = mag; mag = prev; prev = tmp;
+  }
+  const bands=[lows,new Float32Array(count),new Float32Array(count),impact]
+  for(let f=0;f<count;f++){
+    bands[2][f]=Math.sqrt(Math.max(0,amplitude[f]*amplitude[f]-midPower[f]))
+    bands[1][f]=Math.max(0,midPower[f]-lows[f])
+  }
+  for(let k=0;k<4;k++){
+    const band=bands[k],sorted=band.slice().sort()
+    const ref=Math.max(1e-6,sorted[Math.floor(count*.965)]||0,(sorted.at(-1)||0)*.12)
+    let env=0
+    for(let f=0;f<count;f++){
+      const v=Math.min(1,k===2?band[f]/ref:Math.sqrt(band[f]/ref))
+      env+=(v-env)*(v>env?(k===3?.93:.68):k===3?.115:.062)
+      light[4*f+k]=Math.round(env*255)
+    }
   }
   const events = [];
   for (let f = 1; f < count - 1; f++) {
@@ -150,6 +172,7 @@ function extract(input, rate, duration) {
     while(tail<count && tail-f<160 && tone[tail]>.95 &&
           Math.abs(pitch[tail]-pitch[f])<=3)tail++;
     const sustain=(tail-f)/FRAME;
+    if(pitch[f]*hz/N<300 && sustain<.12)continue
     // Keep separate candidates when a drum and a tone are syncopated.
     // Only merge genuinely simultaneous attacks.
     while(cursor<events.length && events[cursor].t<t-.032)cursor++;
@@ -328,7 +351,8 @@ export function analyze(samples, rate) {
   if (!Number.isFinite(rate) || rate < 8000 || rate > 384000)
     throw new RangeError('Unsupported sample rate');
   const duration = Math.min(300, samples.length / rate);
-  let events = extract(samples, rate, duration);
+  const light=new Uint8Array(4*Math.floor(duration*FRAME))
+  let events = extract(samples, rate, duration, light);
   events=events.filter(e=>(e.melodic&&e.volume>=.055)||e.main)
   const bpm = events.length >= 4 ? pulse(events, 0, events.length, 0) : 0;
   accents(events, bpm || 120, duration);
@@ -339,5 +363,5 @@ export function analyze(samples, rate) {
     charts[name] = chart(events, duration, i);
   });
   const mainTimes=events.filter(e=>e.main).sort((a,b)=>b.impact-a.impact).map(e=>e.t)
-  return {version:6, bpm, charts,mainTimes};
+  return {version:7, bpm, charts,mainTimes,light};
 }

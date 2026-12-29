@@ -2,7 +2,7 @@ import {analyze} from '../analysis.js'
 import assert from 'node:assert/strict'
 
 function validate({charts,version},duration){
-  assert.equal(version,6)
+  assert.equal(version,7)
   for(const [difficulty,notes] of Object.entries(charts)){
     const end=[-1,-1,-1]
     let prior=-1, chord=0

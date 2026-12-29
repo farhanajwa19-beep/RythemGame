@@ -162,7 +162,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.8</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.9</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Current song</h2><p class="ell">${esc(cur.name)}</p>
@@ -254,7 +254,7 @@ async function prepare(s){
  const timing=await get('charts',wordId())
  const chartId=keyFor(s,'chart')
  let chart=await get('charts',chartId)
- if(chart?.version!==6){
+ if(chart?.version!==7){
  chart=await analyzeBuffer(buffer)
  await put('charts',chartId,chart).catch(()=>toast('Could not cache chart'))
  }
@@ -360,7 +360,7 @@ async function start(session=null){
  }
  close();$('#stage').hidden=false;$('#app').hidden=true
  let last=-1,previousCrowns=-1
- game=play({canvas:$('canvas'),ctx,buffer,notes,difficulty:level,offset,practice:!!session,from:session?Math.min(session.from,Math.max(0,notes.at(-1).t-1.35)):0,speed:session?.speed||1,onPause:pause,
+ game=play({canvas:$('canvas'),ctx,buffer,notes,light:chart.light,difficulty:level,offset,practice:!!session,from:session?Math.min(session.from,Math.max(0,notes.at(-1).t-1.35)):0,speed:session?.speed||1,onPause:pause,
  onProgress:r=>{if(r.reason||r.stars!==last||r.crowns!==previousCrowns||paused){last=r.stars;previousCrowns=r.crowns;checkpoint(r)}},
  onEnd:r=>{
  checkpoint(r);leave()

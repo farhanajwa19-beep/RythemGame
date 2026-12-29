@@ -1,5 +1,5 @@
 // All transport positions use seconds in the original (1x) recording.
-export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgress=()=>{},onPause,practice=false,from=0,speed=1}){
+export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,onProgress=()=>{},onPause,practice=false,from=0,speed=1}){
   const g=canvas.getContext('2d'), length=Math.min(buffer.duration,300)
   const speedScale=practice?Math.max(.5,Math.min(1,+speed||1)):1
   const begin=practice?Math.max(0,Math.min(+from||0,length-.1)):0
@@ -210,7 +210,14 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       ? estimate+drift*Math.min(.12,elapsed*5) : target
     return visualClock
   }
+  let previousFrame=0,slowFrames=0,compact=false
   function tick(stamp){
+    if(stamp&&previousFrame){
+      const interval=stamp-previousFrame
+      if(interval<100)slowFrames=Math.max(0,slowFrames+(interval>22?2:-1))
+      if(slowFrames>18)compact=true
+    }
+    previousFrame=stamp||0
     if(ended||paused)return
     refreshLatency()
     const now=judge(), speed=rate()
@@ -249,7 +256,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     frame=requestAnimationFrame(tick)
   }
   const X=(i,z)=>w/2+(i-1.5)*w/3*(.235+.765*z)
-  const Y=z=>h*(.205+.607*z)
+  const Y=z=>h*(.273+.539*z)
   function quad(a,b,c,d,color){
     g.fillStyle=color;g.beginPath();g.moveTo(X(a,c),Y(c));g.lineTo(X(b,c),Y(c))
     g.lineTo(X(b,d),Y(d));g.lineTo(X(a,d),Y(d));g.closePath();g.fill()
@@ -282,7 +289,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     const b=blooms[nextBloom++%blooms.length]
     b.at=ctx.currentTime;b.l=l;b.grade=grade;b.kind=kind
     b.gain=kind==='press'?.52:[1,.87,.68,.5][grade]
-    if(kind!=='press'&&combo&&combo%10===0){
+    if(kind!=='press'&&combo&&(combo%10===0||combo===25)){
       streakAt=b.at;streakCount=combo
     }
   }
@@ -355,14 +362,133 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     }
     g.restore()
   }
+  // The stage uses the heard song position, independent of input calibration.
+  const palette=[
+    ['#36e6ff','#e65cff','#aadfff','#f6aaff'],
+    ['#38ffce','#579aff','#9effdc','#68ccff'],
+    ['#ff8c49','#ff4d9b','#ffe499','#ffaddb'],
+    ['#ffe750','#ff795e','#fff8ae','#ffb670']
+  ]
+  const dust=Array.from({length:68},(_,i)=>{
+    const angle=i*2.399963
+    return {x:Math.cos(angle),y:Math.sin(angle),z:(i*.618034)%1,velocity:.1+.04*(i%5)}
+  })
+  let bassLight=0,voiceLight=0,airLight=0,attackLight=0
+  function envelope(t,k){
+    if(!light||t<0)return 0
+    const f=t*100,a=Math.floor(f),i=4*a+k
+    return ((light[i]||0)*(1-f+a)+(light[i+4]||0)*(f-a))/255
+  }
+  function sky(ui){
+    const t=time(), x=w*.5,y=Y(0), size=Math.min(w,h*.54)
+    const tier=combo>=50?3:combo>=25?2:combo>=10?1:0
+    const colors=palette[tier], age=ctx.currentTime-recent
+    const hit=hits&&combo?Math.max(0,1-age/.48)**2:0
+    const surge=combo?Math.max(0,1-(ctx.currentTime-streakAt)/1.05):0
+    bassLight=envelope(t,0);voiceLight=envelope(t,1)
+    airLight=envelope(t,2);attackLight=envelope(t,3)
+    if(reduced)return
+    const low=bassLight,mid=voiceLight,high=airLight,beat=attackLight
+    const power=.36*low+.24*mid+.22*beat+.18*high
+    const r=Math.min(size*(.086+.021*low+.013*beat+.018*hit),h*.064)
+    g.save()
+    g.globalCompositeOperation='lighter'
+    g.lineCap='round'
+    // Two sheets of stage light, each made of three curling filaments.
+    for(let side=0;side<2;side++){
+      const sign=side?1:-1, color=colors[side]
+      const sx=x+sign*w*.42, sy=y+h*(.13+.05*Math.sin(t*.73+side))
+      flare(sx,sy,w*.39,h*.34,color,.19+.31*mid+.14*hit)
+      for(let i=0;i<3;i++){
+        if(compact&&i===1)continue
+        const wave=Math.sin(t*(.9+i*.16)+i+side)
+        const endY=y+h*(.1+.14*wave-.07*mid+i*.067)
+        const cx=x+sign*w*(.28+.04*wave)
+        g.beginPath();g.moveTo(x,y)
+        g.bezierCurveTo(cx,y-h*(.015+.12*mid),cx,y+h*(.26+.09*wave),x+sign*w*.6,endY)
+        g.strokeStyle=color;g.lineWidth=(20+16*low)*ui;g.globalAlpha=.045+.04*mid;g.stroke()
+        g.lineWidth=(1.1+1.9*high)*ui;g.globalAlpha=.27+.36*mid;g.stroke()
+      }
+      // A delayed slice of the song spectrum rises alongside each rail.
+      for(let i=0;i<26;i+=compact?2:1){
+        const z=.032+i*.024, edge=X(side?3:0,z)+sign*w*.022
+        const sample=envelope(t-i*.016,(i+side)%3)
+        const len=size*(.008+(.055+.1*z)*sample+.034*hit)
+        g.strokeStyle=i%4?color:colors[side+2]
+        g.globalAlpha=.35+.46*sample
+        g.lineWidth=(1.7+z*3.4)*ui
+        g.beginPath();g.moveTo(edge,Y(z));g.lineTo(edge+sign*len,Y(z)-len*.48);g.stroke()
+      }
+    }
+    // Stars stream out of the vanishing point. Their paths never jump on hits.
+    for(let i=0;i<dust.length;i+=compact?2:1){
+      const d=dust[i],u=(d.z+t*d.velocity)%1,z=u*u
+      const a=d.x*w*.76,b=d.y*h*.68
+      if(b>0 && Math.abs(a*z)<w*(.12+.7*b*z/h))continue
+      const headX=x+a*z,headY=y+b*z
+      if(headY<h*.14||headY>h*.81)continue
+      const tail=z*(.025+power*.12+surge*.31+hit*.15)
+      g.globalAlpha=u*(.4+.5*high)
+      g.strokeStyle=colors[i%4];g.lineWidth=ui*(.55+u*1.6)
+      g.beginPath();g.moveTo(headX,headY);g.lineTo(headX-a*tail,headY-b*tail);g.stroke()
+      if(i%7===0)glint(headX,headY,(1.4+high*3)*ui,'#ffffff')
+    }
+    // Pulsing solar disc, orbital arcs and an expanding halo at each streak.
+    flare(x,y,r*3.6,r*2.1,colors[1],.40+.29*low)
+    g.globalAlpha=.8
+    const sun=g.createLinearGradient(0,y-r,0,y)
+    sun.addColorStop(0,'#fff7d5');sun.addColorStop(.38,colors[2]);sun.addColorStop(1,colors[1])
+    g.fillStyle=sun;g.beginPath();g.arc(x,y,r,Math.PI,Math.PI*2);g.fill()
+    for(let i=0;i<3;i++){
+      const rad=r+size*(.015+.025*i+.01*mid)
+      g.strokeStyle=colors[i];g.lineWidth=ui*(i?1.25:2.3)
+      g.globalAlpha=.54+.35*power
+      g.beginPath();g.arc(x,y,rad,Math.PI+.05,Math.PI*2-.05);g.stroke()
+      const a=Math.PI*(1.5+.47*Math.sin(t*(.63+i*.12)+i*2.1))
+      glint(x+rad*Math.cos(a),y+rad*Math.sin(a),ui*(2.5+3*high),'#ffffff')
+    }
+    if(surge>0){
+      g.globalAlpha=surge*.65;g.lineWidth=ui*(1+4*surge);g.strokeStyle='#ffe298'
+      g.beginPath();g.arc(x,y,r+w*.62*(1-surge),0,Math.PI*2);g.stroke()
+    }
+    flare(x,y,w*.51,ui*(8+10*beat),colors[2],.72)
+    g.restore()
+  }
+  function litRoad(ui){
+    if(reduced)return
+    const tier=combo>=50?3:combo>=25?2:combo>=10?1:0
+    g.save();g.globalCompositeOperation='lighter'
+    for(let side=0;side<2;side++){
+      const i=side*3,color=palette[tier][side]
+      g.globalAlpha=.14+.36*bassLight
+      quad(i-.065,i+.065,0,1.32,color)
+      g.globalAlpha=.45+.42*attackLight
+      quad(i-.012,i+.012,0,1.32,color)
+    }
+    // Energy travels back toward the horizon from the lane that was hit.
+    for(const b of blooms){
+      const p=(ctx.currentTime-b.at)/.53
+      if(p<0||p>1)continue
+      const z=(1-p)**2, c=b.l+.5
+      g.globalAlpha=b.gain*(1-p)*.22
+      quad(b.l+.04,b.l+.96,z,Math.min(1,z+.21),tint[b.l])
+      for(let sign=-1;sign<=1;sign+=2){
+        const i=c+sign*.45
+        g.globalAlpha=b.gain*(1-p)*.75
+        quad(i-.012,i+.012,z,Math.min(1,z+.15),tint[b.l])
+      }
+    }
+    g.restore()
+  }
   function draw(now,failed){
     const age=ctx.currentTime-recent, ui=Math.min(w/390,h/780,1.4)
     const line=Y(1), zoom=Math.min(w,h*.52)
     g.clearRect(0,0,w,h)
     if(roadRound!==round){
       roadRound=round
-      canvas.style.background='radial-gradient(ellipse at 50% 20%, '+(round%2?'#f179abbb':'#73dcffbb')+', #723ce655 13%, transparent 56%),rgba(4,5,23,.68)'
+      canvas.style.background='radial-gradient(ellipse at 50% 20%, '+(round%2?'#dd258153':'#388bf74d')+', #5327b62c 13%, transparent 56%),rgba(4,5,23,.47)'
     }
+    sky(ui)
     quad(0,3,0,1.34,'#060b23e8')
     quad(1,2,0,1.34,'#8378ff12')
     for(let i=0;i<4;i++){
@@ -373,6 +499,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       }
       quad(i-.006,i+.006,0,1.34,side?color:'#b7c7ff66')
     }
+    litRoad(ui)
     // Strips along the shoulders reinforce depth without accelerating notes.
     const railPhase=(now/.37)%1
     for(let i=0;i<5;i++){
@@ -402,7 +529,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       const z=d?Math.min(1,project(t)):project(t)
       const x=X(l+.5,z), y=Y(z), width=w*.312*(.235+.765*z)
       // Leave a visible gap between notes in a fast same-lane run.
-      const height=Math.min(zoom*.304*(.24+.76*z),gaps[j]*h*.607/span*.86)
+      const height=Math.min(zoom*.304*(.24+.76*z),gaps[j]*h*.539/span*.86)
       g.globalAlpha=Math.min(1,z*9)
       if(d){
         const top=project(t+d)
@@ -411,7 +538,13 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
         quad(l+.44,l+.56,top,z,'#ffffffce')
         quad(l+.19,l+.81,top,Math.min(top+.012,z),'#fff')
       }
-      const depth=height/(2*h*.607), bevel=height*.061
+      const depth=height/(2*h*.539), bevel=height*.061
+      // Polished keycap and a trailing reflection near the strike line.
+      if(z>.52&&!reduced){
+        const trail=g.createLinearGradient(0,Y(z-.19),0,y)
+        trail.addColorStop(0,tint[l]+'00');trail.addColorStop(1,tint[l]+'65')
+        quad(l+.1,l+.9,z-.19,z,trail)
+      }
       tile(l,z,depth,.028,bevel*1.7,'#03051abb')
       tile(l,z,depth,.028,bevel,dark[l])
       const fill=g.createLinearGradient(0,y-height/2,0,y+height/2)
@@ -426,8 +559,15 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
         g.fillStyle='#fff';g.fillRect(x-width*.29,y+height*.16,width*.58*remaining,height*.062)
       }else if(s)text('↑',x,y+height*.17,height*.52,'#fff')
       else {
-        g.fillStyle='#ffffffec'
-        g.fillRect(x-width*.16,y-height*.022,width*.32,height*.044)
+        const glyph=Math.min(height,width)
+        g.lineCap='round'
+        g.beginPath();g.moveTo(x-glyph*.175,y-glyph*.035)
+        g.lineTo(x,y+glyph*.04);g.lineTo(x+glyph*.175,y-glyph*.035)
+        g.strokeStyle='#fff';g.lineWidth=Math.max(1.2,glyph*.043);g.stroke()
+        if(!reduced&&z>.5){
+          const a=z-depth+.02+depth*1.65*((1-z)*2)
+          quad(l+.1,l+.9,a,a+.008,'#ffffff55')
+        }
       }
     }
     g.globalAlpha=1
@@ -446,6 +586,16 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     g.fillStyle='#ffffff35';g.fillRect(.06*w,.153*h,w*.88,4)
     g.fillStyle='#68ebff';g.fillRect(.06*w,.153*h,w*.88*Math.max(0,Math.min(1,time()/length)),4)
     const streak=ctx.currentTime-streakAt<.78&&combo>=streakCount
+    if(!failed&&combo>=10&&(!round||ctx.currentTime-flash>=1)){
+      const tier=combo>=50?3:combo>=25?2:1
+      const c=palette[tier][2]
+      for(const sign of [-1,1]){
+        const extent=ui*(28+20*attackLight+18*punch)
+        g.strokeStyle=c;g.lineWidth=2*ui;g.beginPath()
+        g.moveTo(w/2+sign*59*ui,h*.179)
+        g.lineTo(w/2+sign*(59*ui+extent),h*.179);g.stroke()
+      }
+    }
     if(combo&&(!round||ctx.currentTime-flash>=1))
       text(combo+' COMBO',w/2,h*.184,(streak?19:15+punch*2)*ui,streak?'#ffdf96':'#b8f9ff')
     if(!touch){
