@@ -14,11 +14,7 @@ const samples=Float32Array.from({length:rate*10},(_,i)=>{
  const t=i/rate, q=t%1
  return .8*Math.sin(Math.PI*180*t)*Math.exp(-(t%.25)*32)+(q<.19?.2*Math.sin(Math.PI*1400*t)*Math.sin(Math.PI*q/.19):0)
 })
-for(const mode of ['Adaptive','Vocals','Full']){
- const notes=analyze(samples,rate,mode).charts.Normal
- console.log(mode,notes.map(n=>n.t))
- if(mode==='Vocals'){
- assert.equal(notes.length,8)
- assert.ok(notes.every((n,i)=>Math.abs(n.t-i-2)<.04))
- }
-}
+const notes=analyze(samples,rate).charts.Normal
+assert.equal(notes.length,8)
+assert.ok(notes.every((n,i)=>Math.abs(n.t-i-2)<.04))
+console.log('PASS: sparse high attacks over rapid percussion')

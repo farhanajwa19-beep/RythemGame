@@ -144,6 +144,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
     recent=ctx.currentTime;lane=notes[index].l
     label=['PERFECT+','PERFECT','GREAT','GOOD'][grade]
     feedback=['#ffe59a','#fcfcff','#63ebff','#ceaaff'][grade]
+    ignite(lane,grade,notes[index].s?'swipe':notes[index].d?'release':'tap')
     while(done[first])first++
   }
   let roundBase=0
@@ -156,7 +157,7 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       if(done[j]||n.l!==l||delta>windowSec)continue
       for(const ev of pressed.values())if(ev.index===j)return fail('Wrong tap',l)
       const ev={index:j,delta,y}
-      if(n.s||n.d)pressed.set(id,ev)
+      if(n.s||n.d){pressed.set(id,ev);ignite(l,1,'press')}
       else hit(ev)
       return
     }
@@ -273,6 +274,87 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
   function text(str,x,y,size,color,align='center'){
     g.textAlign=align;g.font='800 '+size+'px system-ui,sans-serif';g.fillStyle=color;g.fillText(str,x,y)
   }
+  // Fixed-size pool. Simultaneous chords and fast repeats keep separate tails.
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+  const blooms=Array.from({length:8},()=>({at:-10}))
+  let nextBloom=0, streakAt=-10, streakCount=0
+  function ignite(l,grade,kind){
+    const b=blooms[nextBloom++%blooms.length]
+    b.at=ctx.currentTime;b.l=l;b.grade=grade;b.kind=kind
+    b.gain=kind==='press'?.52:[1,.87,.68,.5][grade]
+    if(kind!=='press'&&combo&&combo%10===0){
+      streakAt=b.at;streakCount=combo
+    }
+  }
+  function flare(x,y,rx,ry,color,alpha){
+    g.save();g.translate(x,y);g.scale(rx,ry)
+    const glow=g.createRadialGradient(0,0,0,0,0,1)
+    glow.addColorStop(0,'#ffffff');glow.addColorStop(.13,color)
+    glow.addColorStop(.4,color+'85');glow.addColorStop(1,color+'00')
+    g.fillStyle=glow;g.globalAlpha=alpha;g.fillRect(-1,-1,2,2);g.restore()
+  }
+  function glint(x,y,r,color){
+    g.fillStyle=color;g.beginPath();g.moveTo(x-r,y)
+    g.quadraticCurveTo(x,y,x,y-r*1.45);g.quadraticCurveTo(x,y,x+r,y)
+    g.quadraticCurveTo(x,y,x,y+r*1.45);g.quadraticCurveTo(x,y,x-r,y);g.fill()
+  }
+  function impacts(line,ui){
+    const clock=ctx.currentTime, unit=w/3
+    g.save();g.globalCompositeOperation='lighter';g.lineCap='round'
+    for(const ev of pressed.values()){
+      const n=notes[ev.index],l=n.l
+      if(!n.d)continue
+      const x=X(l+.5,1), pulse=reduced?1:.88+.12*Math.sin(clock*17)
+      flare(x,line,unit*.74,unit*.25,tint[l],pulse*.75)
+      if(reduced)continue
+      g.strokeStyle=tint[l];g.lineWidth=2*ui
+      for(let k=0;k<2;k++){
+        const a=clock*6+k*Math.PI
+        g.beginPath();g.ellipse(x,line,.53*unit,.17*unit,0,a,a+2.1);g.stroke()
+        glint(x+Math.cos(a+2.1)*unit*.53,line+Math.sin(a+2.1)*unit*.17,5*ui,'#ffffff')
+      }
+    }
+    for(const b of blooms){
+      const p=(clock-b.at)/(reduced?.16:b.kind==='release'?.54:.39)
+      if(p<0||p>=1)continue
+      const x=X(b.l+.5,1), color=tint[b.l], ease=1-(1-p)**3
+      const opacity=(1-p)**2*b.gain
+      flare(x,line,unit*(.56+.39*ease),unit*.28,color,opacity*.88)
+      if(reduced)continue
+      flare(x,line,unit*1.18,unit*.046,color,opacity)
+      const radius=unit*(.13+ease*(b.kind==='release'?.78:.56))
+      g.globalAlpha=opacity;g.lineWidth=(1+2*(1-p))*ui
+      g.strokeStyle=b.grade===0?'#ffe8ad':color
+      g.beginPath();g.ellipse(x,line,radius,radius*.36,0,0,Math.PI*2);g.stroke()
+      if(b.kind==='press')continue
+      // Tapered comet trails, spreading sideways so the next note stays visible.
+      const count=b.grade===0?7:4
+      for(let j=0;j<count;j++){
+        const a=(j/(count-1)-.5)*2.78
+        const dx=Math.sin(a)*unit*(.58+.20*Math.cos(j*7))
+        const dy=-Math.cos(a)*unit*(b.kind==='swipe'?1.12:.44+.22*Math.sin(j*4))
+        const px=x+dx*ease,py=line+dy*ease+unit*.21*p*p
+        const tail=Math.max(0,ease-.24*(1-p))
+        g.globalAlpha=b.gain*(1-p)
+        g.fillStyle=j%2?color:'#fff2c4'
+        g.beginPath();g.moveTo(x+dx*tail,line+dy*tail+unit*.21*p*p)
+        g.lineTo(px-1.2*ui,py);g.lineTo(px+1.2*ui,py);g.fill()
+        glint(px,py,(j%2?2.7:4.2)*ui*(1-p),'#fff')
+      }
+      g.globalAlpha=opacity
+      glint(x,line,unit*.13*(1-p),'#fff')
+    }
+    const age=clock-streakAt
+    if(age<.78&&combo&&!reduced){
+      const z=1-Math.min(1,age/.72)**.8
+      g.globalAlpha=Math.sin(Math.PI*age/.78)*.85
+      for(const i of [0,3]){
+        quad(i-.02,i+.02,z,Math.min(1,z+.21),'#ffdd90')
+        glint(X(i,z),Y(z),8*ui,'#fff3b2')
+      }
+    }
+    g.restore()
+  }
   function draw(now,failed){
     const age=ctx.currentTime-recent, ui=Math.min(w/390,h/780,1.4)
     const line=Y(1), zoom=Math.min(w,h*.52)
@@ -349,27 +431,23 @@ export function play({canvas,ctx,buffer,notes,difficulty,offset=0,onEnd,onProgre
       }
     }
     g.globalAlpha=1
-    if(age<.31){
-      g.globalAlpha=failed?1:Math.min(1,2-age*6)
-      const ring=age/.31
-      g.beginPath();g.arc(X(lane+.5,1),line,zoom*(.07+ring*.17),0,Math.PI*2)
-      g.lineWidth=3*(1-ring);g.strokeStyle=feedback;g.stroke()
-      // Keep feedback away from the next tile.
-      text(label,w/2,h*.906,21*ui,feedback)
+    if(!failed)impacts(line,ui)
+    const punch=reduced?0:Math.sin(Math.min(1,age/.16)*Math.PI)
+    if(age<.36){
+      g.globalAlpha=failed?1:Math.min(1,(.36-age)*9)
+      text(label,w/2,h*.906,(21+3*punch)*ui,feedback)
       if(detail)text(detail,w/2,h*.935,12*ui,'#fff')
-      for(let i=0;i<10;i++){
-        g.fillStyle=feedback
-        g.fillRect(X(lane+.5,1)+Math.sin(i*11)*age*250,line-age*(130+18*i),4,4)
-      }
       g.globalAlpha=1
     }
-    text(score.toLocaleString('en'),w/2,h*.085,34*ui,'white')
+    text(score.toLocaleString('en'),w/2,h*.085,(34+1.8*punch)*ui,'white')
     text(difficulty.toUpperCase(),w*.05,h*.065,12*ui,'#97edff','left')
     text(rate().toFixed(practice?2:1)+'×',w*.05,h*.092,15*ui,'white','left')
     text(practice?'PRACTICE':round?'ENCORE '+round+'   ·   '+ Math.min(3,round-1)+' / 3 CROWNS':'★'.repeat(stars)+'☆'.repeat(3-stars),w/2,h*.123,15*ui,'#ffe083')
     g.fillStyle='#ffffff35';g.fillRect(.06*w,.153*h,w*.88,4)
     g.fillStyle='#68ebff';g.fillRect(.06*w,.153*h,w*.88*Math.max(0,Math.min(1,time()/length)),4)
-    if(combo)text(combo+' COMBO',w/2,h*.181,15*ui,'#b8f9ff')
+    const streak=ctx.currentTime-streakAt<.78&&combo>=streakCount
+    if(combo&&(!round||ctx.currentTime-flash>=1))
+      text(combo+' COMBO',w/2,h*.184,(streak?19:15+punch*2)*ui,streak?'#ffdf96':'#b8f9ff')
     if(!touch){
       for(let i=0;i<3;i++)text(['D','F','J'][i],X(i+.5,1),h*.976,17*ui,tint[i])
     }

@@ -9,10 +9,10 @@ for(const amp of [.01,.04,.08]){
   const main=t>=5?.85*Math.sin(2*Math.PI*80*t)*Math.exp(-30*(t%.5)):0
   return faint+main
  })
- for(const mode of ['Main','Adaptive']){
-  const r=analyze(x,sr,mode)
+ for(const scale of [1,.3]){
+  const r=analyze(x.map(v=>v*scale),sr)
   const a=r.charts.Normal.map(n=>n.t)
-  console.log(mode,amp,a.length,'first',a[0])
+  console.log(scale,amp,a.length,'first',a[0])
   assert.equal(a.length,14)
   assert.ok(a.every((t,i)=>Math.abs(t-5-i*.5)<.03))
  }

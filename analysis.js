@@ -239,7 +239,7 @@ function accents(events, bpm, duration) {
   }
 }
 
-function chart(events, duration, level, mode) {
+function chart(events, duration, level) {
   const spacing = [0.38, 0.24, 0.165, 0.125][level];
   const threshold = [0.63, 0.44, 0.30, 0.20][level];
   // Strongest events reserve space first, so a grace note can't steal a downbeat.
@@ -248,12 +248,12 @@ function chart(events, duration, level, mode) {
   const selected = [];
   // Reserve the entire sung phrase, including space between successive attacks.
   // Fallback pulses must be strong, sparse and outside that reservation.
-  const vocal=mode==='Vocals', adaptive=mode==='Adaptive'
+
   const protectedMs=new Uint8Array(occupied.length)
-  if(vocal||adaptive){
+  {
     for(const e of events){
       if(!e.melodic||e.sustain<.055)continue
-      const pad=vocal?1.55:.34
+      const pad=.34
       protectedMs.fill(1,Math.max(0,Math.floor((e.t-pad)*1000)),
         Math.ceil((e.t+(e.sustain||0)+pad)*1000))
     }
@@ -262,14 +262,13 @@ function chart(events, duration, level, mode) {
     if (e.t < 1.35 || e.t > duration - 0.32 || e.rank < threshold) continue;
     const ms = Math.round(e.t * 1000);
     if(!e.melodic && protectedMs[ms])continue
-    if(vocal&&!e.melodic && (e.strength<.48||e.beat<.18))continue
+
     const melodicGap=[.32,.17,.145,.125][level];
     if ((e.melodic?melodicOccupied:occupied)[ms]) continue;
     const mr=Math.round(1000*melodicGap);
     melodicOccupied.fill(1,Math.max(0,ms-mr+1),ms+mr);
     const r = Math.round(1000 * Math.max(spacing, e.period * [0.78,0.39,0.27,0.19][level]));
-    const strongOnly=mode==='Main'||adaptive&&!e.melodic
-    const radius=strongOnly?Math.max(r,Math.round(1000*Math.max(.34,e.period*.76))):vocal&&!e.melodic?Math.max(760,r):e.melodic||mode==="Full"?mr:r;
+    const radius=e.melodic?mr:Math.max(r,Math.round(1000*Math.max(.34,e.period*.76)));
     occupied.fill(1, Math.max(0, ms - radius + 1), ms + radius);
     selected.push(e);
   }
@@ -285,10 +284,10 @@ function chart(events, duration, level, mode) {
     const previous = result.at(-1);
     if (previous && l === previous.l) l = (l + 1) % 3;
     if(t<freeAt[l])l=freeAt.indexOf(Math.min(...freeAt));
-    if (mode!=='Main' && !vocal && !(adaptive && !e.sustain) && (i >= 3 || e.sustain>.49) && t - lastSpecial >= 1.2) {
+    if ((i >= 3 || e.sustain>.49) && t - lastSpecial >= 1.2) {
       if (e.sustain>.49 && after>.64) {
         d=Math.floor(Math.min(1.35,after-.25,e.sustain)*100)/100;
-      } else if (!(adaptive&&e.melodic) && i>=3 && level >= 1 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
+      } else if (!e.melodic && e.main && i>=3 && level >= 2 && t - lastDouble > [0,7,4,2.5][level] && e.rank >= 1.21 &&
           before > 0.40 && after > 0.40 && t>=freeAt[0] && t>=freeAt[2]) {
         freeAt[0]=t+.37;result.push({t,l:0,d,s}); l = 2; lastDouble = t;
       } else if (i>=3 && level >= 2 && before > 0.22 && after > 0.32 && e.rank > 0.54 && e.low < 0.72) {
@@ -305,7 +304,7 @@ function chart(events, duration, level, mode) {
 
 // Reward groups of equally spaced melodic onsets. The ranking controls
 // competition for playable space only. Never quantize the note time.
-function rankMode(events,mode){
+function rankEvents(events){
   const tones=events.filter(e=>e.melodic);
   for(let i=0;i<tones.length-2;i++){
     const a=tones[i], b=tones[i+1], c=tones[i+2];
@@ -314,40 +313,31 @@ function rankMode(events,mode){
     a.phrase=b.phrase=c.phrase=true;
   }
   for(const e of events){
-    if(mode==='Main'||mode==='Adaptive'&&!e.melodic){
+    if(!e.melodic){
       // Tempo can guide spacing, but cannot promote a background pulse.
       e.rank=.54+Math.min(1,e.impact)+.28*e.strength
-    }else if(mode==='Bass'){
-      e.rank*=.36+1.14*e.low;
-    }else if(mode==='Vocals'){
-      if(e.melodic){
-        e.t=e.voiceTime??e.t;
-        e.rank+=e.phrase?2.3:1.3;
-      }else e.rank*=.82;
+      e.rank+=.14*e.low+.06*e.beat
     }else{
-      if(mode==='Adaptive'&&e.melodic)e.t=e.voiceTime??e.t;
+      e.t=e.voiceTime??e.t
       if(e.phrase)e.rank+=1.24;
-      if(mode==='Full')e.rank*=1.34;
+
     }
   }
 }
-export function analyze(samples, rate, mode='Adaptive') {
+export function analyze(samples, rate) {
   if (!Number.isFinite(rate) || rate < 8000 || rate > 384000)
     throw new RangeError('Unsupported sample rate');
   const duration = Math.min(300, samples.length / rate);
   let events = extract(samples, rate, duration);
-  if(mode==='Main')events=events.filter(e=>e.main).map(e=>({...e,melodic:false,sustain:0}))
-  if(mode==='Adaptive'||mode==='Vocals'){
-    events=events.filter(e=>e.melodic&&e.volume>=.055 || mode==='Adaptive'&&e.main)
-  }
+  events=events.filter(e=>(e.melodic&&e.volume>=.055)||e.main)
   const bpm = events.length >= 4 ? pulse(events, 0, events.length, 0) : 0;
   accents(events, bpm || 120, duration);
-  rankMode(events,mode);
+  rankEvents(events);
   events.sort((a,b) => b.rank - a.rank || a.t - b.t);
   const charts = {};
   ['Easy','Normal','Hard','Expert'].forEach((name,i) => {
-    charts[name] = chart(events, duration, i, mode);
+    charts[name] = chart(events, duration, i);
   });
-  const mainTimes=mode==='Adaptive'?events.filter(e=>e.main).sort((a,b)=>b.impact-a.impact).map(e=>e.t):[]
-  return {version:5, mode, bpm, charts,mainTimes};
+  const mainTimes=events.filter(e=>e.main).sort((a,b)=>b.impact-a.impact).map(e=>e.t)
+  return {version:6, bpm, charts,mainTimes};
 }

@@ -2,7 +2,7 @@ import {analyze} from '../analysis.js'
 import assert from 'node:assert/strict'
 
 function validate({charts,version},duration){
-  assert.equal(version,5)
+  assert.equal(version,6)
   for(const [difficulty,notes] of Object.entries(charts)){
     const end=[-1,-1,-1]
     let prior=-1, chord=0
@@ -58,12 +58,9 @@ for(const amount of [0,7,15,22,30]){
 console.log('PASS sustained notes with vibrato: one hold, no repeated taps')
 
 const sample=mix(12000,.25,.1)
-for(const mode of ['Adaptive','Bass','Vocals','Full']){
-  const r=analyze(sample,12000,mode)
-  validate(r,6)
-  assert.deepEqual(r,analyze(sample,12000,mode))
-  assert.equal(r.mode,mode)
-  assert.ok(r.charts.Normal.length>0)
-  if(mode==='Bass')assert.ok(r.charts.Normal.every(n=>Math.abs(n.t/.4-Math.round(n.t/.4))<.08))
-}
-console.log('PASS mode selection, determinism, lane spacing and difficulty limits')
+const unified=analyze(sample,12000)
+validate(unified,6)
+assert.deepEqual(unified,analyze(sample,12000))
+assert.ok(unified.charts.Normal.length>0)
+assert.ok(unified.mainTimes.length>0)
+console.log('PASS deterministic charts, lane spacing and difficulty limits')

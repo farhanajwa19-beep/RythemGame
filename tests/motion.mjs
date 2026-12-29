@@ -1,7 +1,7 @@
 import {play} from '../game.js'
 import assert from 'node:assert/strict'
 globalThis.window=new EventTarget()
-globalThis.matchMedia=()=>({matches:true})
+globalThis.matchMedia=q=>({matches:q.includes("pointer")})
 globalThis.devicePixelRatio=3
 let frame,rect
 globalThis.requestAnimationFrame=f=>frame=f
@@ -67,3 +67,25 @@ assert.equal(result.at,7)
 assert.equal(result.reason,'Practice complete')
 practice.stop()
 console.log('PASS: practice speed, output delay, Escape, misses, partial hold, swipe, accuracy')
+// Ensure chord effects coexist, fade out and leave no persistent paint.
+ctx.currentTime=0
+ctx.outputLatency=0
+const lights=[]
+g.ellipse=(x,y)=>lights.push(x)
+const fx=play({canvas,ctx,buffer:{duration:8},difficulty:'Normal',onEnd:noop,
+  notes:[{t:2,l:0},{t:2,l:2},{t:4,l:1,d:1}]})
+ctx.currentTime=2
+key('keydown','KeyD');key('keydown','KeyJ')
+ctx.currentTime=2.06;frame(2060)
+assert.ok(lights.includes(65)&&lights.includes(325))
+lights.length=0
+ctx.currentTime=3;frame(3000)
+assert.equal(lights.length,0)
+ctx.currentTime=4;key('keydown','KeyF')
+ctx.currentTime=4.5;frame(4500)
+assert.ok(lights.includes(195))
+lights.length=0
+ctx.currentTime=5;frame(5000)
+assert.ok(lights.includes(195))
+fx.stop()
+console.log('PASS: overlapping chord bursts, fade, active hold and release')
