@@ -406,6 +406,7 @@ async function start(session=null){
  ${btn(session?'repeat':'start',session?'Practice again':'Retry','cta')}
  ${session?btn('ready','Play ranked'):btn('section','Practice from here')}
  <div class="extras">${btn('library','Library','')}${btn('close','Home','')}</div></div>`)
+ modal.querySelector?.('[data-a="start"],[data-a="repeat"]')?.focus({preventScroll:true})
  }})
  }catch(e){leave();show('<h2>Couldn’t play track</h2><p>'+esc(e.message)+'</p>'+btn('close','Back'))}
  finally{busy=false;if(!game)drain()}
