@@ -1,6 +1,22 @@
 // One shared atlas. Only the active key face is sampled per draw.
 const atlas=typeof Image==='function'?new Image():null
 if(atlas)atlas.src='./skins.webp'
+// Assign art once per run. Exclude all three current lane faces and the
+// last two notes (at most four distinct designs, even with long holds).
+export function dealFaces(notes,random=Math.random){
+  const faces=new Uint8Array(notes.length),lanes=[-1,-1,-1],uses=[0,0,0,0,0]
+  for(let j=0;j<notes.length;j++){
+    let pick=-1,min=Infinity,ties=0
+    for(let k=0;k<5;k++){
+      if(lanes.includes(k)||faces[j-2]===k||uses[k]>min)continue
+      if(uses[k]<min){min=uses[k];ties=0}
+      if(random()*++ties<1)pick=k
+    }
+    faces[j]=lanes[notes[j].l]=pick
+    uses[pick]++
+  }
+  return faces
+}
 export function materialHit(g,id,x,y,u,p,gain=1,compact=false){
   const tau=2*Math.PI,fade=(1-p)*gain,e=1-(1-p)**3
   g.save();g.translate(x,y);g.scale(u,u);g.lineCap='round'
@@ -142,6 +158,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offse
   const touch=matchMedia('(pointer: coarse)').matches
   const tint=skin?.tint||['#4aeaff','#ae95ff','#ff82c9'], dark=skin?.dark||['#0066d4','#7331d6','#d61c75']
   const material=skin?.id||0
+  const faces=material?dealFaces(notes):null
   let charge=0,rush=0,shards=0,rushes=0,recordAt=-10,rushAt=-10
   const gold='#ffdb70'
   const abort=new AbortController(), bind=(el,n,f)=>el.addEventListener(n,f,{signal:abort.signal})
@@ -736,11 +753,11 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offse
       tile(l,z,depth,.028,bevel*1.7,'#03051abb')
       tile(l,z,depth,.028,bevel,dark[l])
       if(material&&atlas?.naturalWidth&&atlas.complete){
-        const id=material-1,side=atlas.naturalWidth/2
+        const column=(faces[j]+round)%5,side=atlas.naturalWidth/5
         const edge=width+w*.26*depth
         tile(l,z,depth,.028,0,dark[l])
         g.save();g.clip()
-        g.drawImage(atlas,(id%2)*side+2,(id>>1)*side+2,side-4,side-4,x-edge/2,y-height/2,edge,height)
+        g.drawImage(atlas,column*side+2,(material-1)*side+2,side-4,side-4,x-edge/2,y-height/2,edge,height)
         if(!compact&&!reduced&&z>.42){
           const f=(flow*.54+l*.25)%1
           g.fillStyle='#ffffff20'
@@ -760,7 +777,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offse
       quad(l+.14,l+.86,z-depth*.87,z-depth*.82,'#ffffffad')
       if(material){
         g.fillStyle='#060d30a6'
-        g.beginPath();g.ellipse(x,y,width*(d?.36:.26),height*.26,0,0,Math.PI*2);g.fill()
+        g.beginPath();g.ellipse(x,y,width*(d?.36:.24),height*(d||s?.26:.17),0,0,Math.PI*2);g.fill()
       }
       if(d){
         const remaining=Math.max(0,Math.min(1,(t+d-now)/d))

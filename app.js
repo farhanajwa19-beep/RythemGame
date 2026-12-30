@@ -108,8 +108,8 @@ let returnResults=''
 function collection(){
  returnResults=modal.open&&modal.innerHTML.includes('center results')?modal.innerHTML:''
  const total=balance()
- show('<div class="split"><h2>Key skins</h2>'+circle('exitSkins','close','Close')+'</div><p>◆ '+num(total)+' shards · Tap any illustrated key to preview its effect.</p>'+
- skins.map((s,i)=>'<div class="skin pick">'+(i?'<button class="sample" data-a="sample" data-n="'+i+'" aria-label="Preview '+s.name+'">'+preview(s)+'<canvas width="240" height="152"></canvas></button>':preview(s))+
+ show('<div class="split"><h2>Key skins</h2>'+circle('exitSkins','close','Close')+'</div><p>◆ '+num(total)+' shards · Tap a picture to cycle through all 5 designs and preview the hit effect.</p>'+
+ skins.map((s,i)=>'<div class="skin pick">'+(i?'<button class="sample" data-a="sample" data-n="'+i+'" aria-label="Preview '+s.name+'">'+preview(s)+'<span class="faceCount">1/5</span><canvas width="240" height="152"></canvas></button>':preview(s))+
  '<span>'+s.name+'<small>'+['Glass glow','Wave splash','Flame burst','Petal swirl','Starburst'][i]+'</small></span>'+
  '<button class="wear" data-a="equip" data-n="'+i+'" '+(total<s.cost?'disabled':'')+'>'+(total<s.cost?num(s.cost-total)+' to go':equipped===i?'Equipped':'Equip')+'</button></div>').join('')+
  '<p>Each ranked hit earns a shard. Land 8 Perfect or Perfect+ hits to start Gold Rush. The next 12 hits earn double shards.</p>')
@@ -196,7 +196,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.12</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.13</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Current song</h2><p class="ell">${esc(cur.name)}</p>
@@ -456,6 +456,10 @@ document.addEventListener('click',e=>{
  if(levels.includes(a)){level=a;save();render();return}
  switch(a){
  case 'sample':{
+   const face=(Number(b.dataset.face||0)+1)%5
+   b.dataset.face=face
+   b.querySelector('.artKey').style.backgroundPositionX=face*25+'%'
+   b.querySelector('.faceCount').textContent=(face+1)+'/5'
    const el=b.querySelector('canvas'),g=el.getContext('2d'),start=performance.now()
    const still=matchMedia('(prefers-reduced-motion: reduce)').matches
    cancelAnimationFrame(el.animation)

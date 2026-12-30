@@ -85,8 +85,9 @@ dialog{border:1px solid #ffffff25;border-radius:25px;padding:24px;background:#10
 .home main{justify-content:safe flex-end}
 .home main>*{flex-shrink:0}
 @media(max-height:670px){.home .reward{margin-bottom:6px;min-height:42px;padding:6px 10px}}
-.artKey{display:block;width:36px;aspect-ratio:1;border-radius:8px;border:1px solid #fff9;background:#182043 url(./skins.webp) 0 0/200% 200%;box-shadow:0 3px #040921,0 0 8px #8e95ff45}
-.art2{background-position:100% 0}.art3{background-position:0 100%}.art4{background-position:100% 100%}
+.artKey{display:block;width:36px;aspect-ratio:1;border-radius:8px;border:1px solid #fff9;background:#182043 url(./skins.webp) 0 0/500% 400%;box-shadow:0 3px #040921,0 0 8px #8e95ff45}
+.art2{background-position:0 33.333333%}.art3{background-position:0 66.666667%}.art4{background-position:0 100%}
+.faceCount{position:absolute;bottom:1px;right:0;padding:1px 4px;border-radius:6px;background:#060d23df;font-size:10px;color:white}
 .pick{margin:7px 0;padding:5px 9px;gap:10px;text-align:left}
 .pick .caps{width:52px;justify-content:center}
 .pick .sample{position:relative;width:52px;min-height:54px;flex:none}

@@ -106,7 +106,7 @@ adaptive.stop()
 console.log('PASS: slow frame fallback and glow reuse')
 
 // Exercise real atlas selection and the different hit paths without a browser.
-globalThis.Image=class {complete=true;naturalWidth=384}
+globalThis.Image=class {complete=true;naturalWidth=960}
 const art=await import('../game.js?art')
 const signatures=new Set()
 for(let id=1;id<=4;id++){
@@ -124,10 +124,26 @@ for(let id=1;id<=4;id++){
  const run=art.play({canvas,ctx,skin:{id},buffer:{duration:8},difficulty:'Normal',onEnd:noop,
   notes:[{t:1,l:1,d:1},{t:3,l:0}]})
  ctx.currentTime=.8;frame(800)
- assert.deepEqual(regions[0],[2+192*((id-1)%2),2+192*((id-1)>>1),188,188])
+ assert.ok([2,194,386,578,770].includes(regions[0][0]))
+ assert.deepEqual(regions[0].slice(1),[2+192*(id-1),188,188])
+ assert.deepEqual(regions.at(-1),regions[0])
  ctx.currentTime=1;key('keydown','KeyF');frame(1000)
  ctx.currentTime=2;key('keyup','KeyF');frame(2000)
  ctx.currentTime=2.15;frame(2150);run.stop()
 }
 assert.equal(signatures.size,4)
 console.log('PASS: four distinct effects, balanced canvas state, atlas regions and hold releases')
+
+for(let seed=1;seed<=50;seed++){
+ let state=seed
+ const random=()=>((state=state*16807%2147483647)/2147483647)
+ const notes=Array.from({length:500},(_,i)=>({l:i<3?i:Math.floor(random()*3)}))
+ const faces=art.dealFaces(notes,random),last=[-1,-1,-1]
+ assert.equal(new Set(faces.slice(0,5)).size,5)
+ for(let i=0;i<notes.length;i++){
+   assert.ok(faces[i]<5&&!last.includes(faces[i]))
+   assert.notEqual(faces[i],faces[i-2])
+   last[notes[i].l]=faces[i]
+ }
+}
+console.log('PASS: 25,000 shuffled faces, distinct lanes, no adjacent lane repeats')
