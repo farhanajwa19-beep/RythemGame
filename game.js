@@ -1,3 +1,52 @@
+// Read the cached 100 Hz envelopes once per run. Index by audio position so
+// practice seeks, slower playback and skipped frames land on the same cue.
+export function stageTrack(light){
+  const n=(light?.length||0)>>2
+  const track=()=>new Float32Array(n)
+  const energy=track(),travel=track(),pulse=track(),lift=track(),drop=track()
+  const sum=new Float64Array(n+1),bass=new Float64Array(n+1)
+  const avg=(s,a,b)=>(s[Math.min(n,b)]-s[Math.max(0,a)])/Math.max(1,Math.min(n,b)-Math.max(0,a))
+  let last=-100
+  for(let i=0;i<n;i++){
+    const j=i*4,low=light[j]/255,attack=light[j+3]/255
+    sum[i+1]=sum[i]+.39*low+(.32*light[j+1]+.16*light[j+2])/255+.13*attack
+    bass[i+1]=bass[i]+low
+    const kick=low-avg(bass,i-14,Math.max(0,i-3))
+    const onset=attack-(light[j-13]||0)/255
+    pulse[i]=(pulse[i-1]||0)*.935
+    if(i-last>=16&&(kick>.24||onset>.32)){
+      pulse[i]=Math.min(1,Math.max(pulse[i],kick*1.5+Math.max(0,onset)*.68))
+      last=i
+    }
+  }
+  for(let i=0;i<n;i++)energy[i]=avg(sum,i-48,i+5)
+  const sorted=energy.slice().sort(),floor=Math.max(.09,Math.min(.48,sorted[Math.floor(n*.15)]))
+  const range=Math.max(.22,sorted[Math.floor(n*.92)]-floor)
+  const clamp=x=>Math.max(0,Math.min(1,x))
+  // A drop needs a sustained change after a break. Isolated kicks and
+  // continuously loud sections can pulse but cannot retrigger the scene.
+  for(let i=200;i<n-100;i++){
+    const rise=avg(sum,i,i+105)-avg(sum,i-145,i)
+    const weight=avg(bass,i,i+95)-avg(bass,i-145,i)
+    if(rise<.09||weight<.1||rise+.45*weight<.21||avg(sum,i,i+105)<floor+.55*range)continue
+    let peak=i,score=0
+    for(let k=i;k<i+95;k++){
+      const edge=avg(bass,k,k+12)-avg(bass,k-25,k)
+      const s=edge+.6*pulse[k]+.5*(avg(sum,k,k+15)-avg(sum,k-30,k))
+      if(s>score){peak=k;score=s}
+    }
+    if(score<.38||avg(sum,peak,peak+90)-avg(sum,peak-145,peak)<.085)continue
+    for(let k=peak-160;k<peak;k++)lift[k]=((k-peak+160)/160)**2
+    for(let k=peak;k<Math.min(n,peak+420);k++)drop[k]=1-(k-peak)/420
+    i=peak+600
+  }
+  for(let i=0;i<n;i++){
+    energy[i]=clamp((energy[i]-floor)/range)
+    travel[i]=(travel[i-1]||0)+(.09+.87*energy[i]+.7*pulse[i]+1.35*drop[i]**3)*(1-.78*lift[i])*.01
+  }
+  return {energy,travel,pulse,lift,drop}
+}
+
 // All transport positions use seconds in the original (1x) recording.
 export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,onProgress=()=>{},onPause,practice=false,from=0,speed=1}){
   const g=canvas.getContext('2d'), length=Math.min(buffer.duration,300)
@@ -57,7 +106,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     crowns:Math.max(0,Math.min(round-1,3)),progress:Math.min(1,Math.max(0,time()/length)),reason
   })
   function resize(){
-    ratio=Math.min(1.25,devicePixelRatio||1)
+    ratio=Math.min(compact?1:1.25,devicePixelRatio||1)
     w=canvas.clientWidth;h=canvas.clientHeight
     canvas.width=w*ratio;canvas.height=h*ratio;g.setTransform(ratio,0,0,ratio,0,0)
   }
@@ -215,7 +264,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     if(stamp&&previousFrame){
       const interval=stamp-previousFrame
       if(interval<100)slowFrames=Math.max(0,slowFrames+(interval>22?2:-1))
-      if(slowFrames>18)compact=true
+      if(slowFrames>18&&!compact){compact=true;resize()}
     }
     previousFrame=stamp||0
     if(ended||paused)return
@@ -265,16 +314,16 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
   function tile(l,z,depth,inset,drop,fill,stroke){
     const back=z-depth,front=z+depth
     const a=l+inset,b=l+1-inset
-    const pts=[[X(a,back),Y(back)+drop],[X(b,back),Y(back)+drop],
-      [X(b,front),Y(front)+drop],[X(a,front),Y(front)+drop]]
-    const r=.105
-    g.beginPath()
-    for(let i=0;i<4;i++){
-      const [x,y]=pts[i],prev=pts[(i+3)%4],next=pts[(i+1)%4]
-      const px=x+(prev[0]-x)*r,py=y+(prev[1]-y)*r
-      if(i)g.lineTo(px,py);else g.moveTo(px,py)
-      g.quadraticCurveTo(x,y,x+(next[0]-x)*r,y+(next[1]-y)*r)
-    }
+    const x0=X(a,back),x1=X(b,back),x2=X(b,front),x3=X(a,front)
+    const y0=Y(back)+drop,y1=Y(front)+drop,r=.105,dy=(y1-y0)*r
+    g.beginPath();g.moveTo(x0+(x3-x0)*r,y0+dy)
+    g.quadraticCurveTo(x0,y0,x0+(x1-x0)*r,y0)
+    g.lineTo(x1+(x0-x1)*r,y0)
+    g.quadraticCurveTo(x1,y0,x1+(x2-x1)*r,y0+dy)
+    g.lineTo(x2+(x1-x2)*r,y1-dy)
+    g.quadraticCurveTo(x2,y1,x2+(x3-x2)*r,y1)
+    g.lineTo(x3+(x2-x3)*r,y1)
+    g.quadraticCurveTo(x3,y1,x3+(x0-x3)*r,y1-dy)
     g.closePath();g.fillStyle=fill;g.fill()
     if(stroke){g.strokeStyle=stroke;g.lineWidth=1.4;g.stroke()}
   }
@@ -293,12 +342,26 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
       streakAt=b.at;streakCount=combo
     }
   }
-  function flare(x,y,rx,ry,color,alpha){
-    g.save();g.translate(x,y);g.scale(rx,ry)
-    const glow=g.createRadialGradient(0,0,0,0,0,1)
+  // Reuse small, soft sprites instead of rasterizing gradients on every hit.
+  const glows=new Map()
+  function glowFill(c,color,r){
+    const glow=c.createRadialGradient(r,r,0,r,r,r)
     glow.addColorStop(0,'#ffffff');glow.addColorStop(.13,color)
     glow.addColorStop(.4,color+'85');glow.addColorStop(1,color+'00')
-    g.fillStyle=glow;g.globalAlpha=alpha;g.fillRect(-1,-1,2,2);g.restore()
+    c.fillStyle=glow;c.fillRect(0,0,r*2,r*2)
+  }
+  function flare(x,y,rx,ry,color,alpha){
+    if(alpha<.01)return
+    let img=glows.get(color)
+    if(!img&&globalThis.document?.createElement){
+      img=document.createElement('canvas');img.width=img.height=96
+      glowFill(img.getContext('2d'),color,48);glows.set(color,img)
+    }
+    const prev=g.globalAlpha
+    g.globalAlpha=Math.min(1,alpha)
+    if(img)g.drawImage(img,x-rx,y-ry,rx*2,ry*2)
+    else {g.save();g.translate(x-rx,y-ry);g.scale(rx,ry);glowFill(g,color,1);g.restore()}
+    g.globalAlpha=prev
   }
   function glint(x,y,r,color){
     g.fillStyle=color;g.beginPath();g.moveTo(x-r,y)
@@ -335,7 +398,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
       g.beginPath();g.ellipse(x,line,radius,radius*.36,0,0,Math.PI*2);g.stroke()
       if(b.kind==='press')continue
       // Tapered comet trails, spreading sideways so the next note stays visible.
-      const count=b.grade===0?7:4
+      const count=compact?3:b.grade===0?7:4
       for(let j=0;j<count;j++){
         const a=(j/(count-1)-.5)*2.78
         const dx=Math.sin(a)*unit*(.58+.20*Math.cos(j*7))
@@ -369,6 +432,21 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     ['#ff8c49','#ff4d9b','#ffe499','#ffaddb'],
     ['#ffe750','#ff795e','#fff8ae','#ffb670']
   ]
+  const track=stageTrack(light)
+  const tones=[
+    ['#16babb','#327aff','#b0fff5','#75cbff'],
+    ['#21edff','#ff459c','#ffe5b8','#ff99ed'],
+    ['#ae42ff','#702aff','#ff82fa','#efacff']
+  ]
+  const build=['#ff7326','#ff3967','#ffefac','#ffba66']
+  const spectrum=Array.from({length:17},(_,i)=>{
+    const k=i<8?0:1,f=i/8-k
+    return tones[k].map((c,j)=>'#'+[1,3,5].map(p=>{
+      const channel=v=>parseInt(v.slice(p,p+2),16)
+      return Math.round(channel(c)*(1-f)+channel(tones[k+1][j])*f).toString(16).padStart(2,'0')
+    }).join(''))
+  })
+  let colors=spectrum[0],flow=0,drive=0,drop=0,lift=0
   const dust=Array.from({length:68},(_,i)=>{
     const angle=i*2.399963
     return {x:Math.cos(angle),y:Math.sin(angle),z:(i*.618034)%1,velocity:.1+.04*(i%5)}
@@ -381,39 +459,43 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
   }
   function sky(ui){
     const t=time(), x=w*.5,y=Y(0), size=Math.min(w,h*.54)
-    const tier=combo>=50?3:combo>=25?2:combo>=10?1:0
-    const colors=palette[tier], age=ctx.currentTime-recent
-    const hit=hits&&combo?Math.max(0,1-age/.48)**2:0
-    const surge=combo?Math.max(0,1-(ctx.currentTime-streakAt)/1.05):0
+    if(reduced)return
+    const f=Math.max(0,Math.min(track.travel.length-1,t*100)),i=Math.floor(f)
+    const energy=track.energy[i]||0
+    lift=track.lift[i]||0;drop=track.drop[i]||0
+    drive=track.pulse[i]||0
+    flow=(track.travel[i]||0)*(1-f+i)+(track.travel[i+1]||track.travel[i]||0)*(f-i)
+    colors=lift>.24?build:spectrum[Math.round(16*Math.max(energy,Math.min(1,drop*1.48)))]
     bassLight=envelope(t,0);voiceLight=envelope(t,1)
     airLight=envelope(t,2);attackLight=envelope(t,3)
-    if(reduced)return
-    const low=bassLight,mid=voiceLight,high=airLight,beat=attackLight
+    const low=bassLight,mid=voiceLight,high=airLight,beat=Math.max(drive,attackLight*.55)
     const power=.36*low+.24*mid+.22*beat+.18*high
-    const r=Math.min(size*(.086+.021*low+.013*beat+.018*hit),h*.064)
+    const r=Math.min(size*(.067+.024*low+.041*drive+.022*drop-.025*lift),h*.068)
+    g.fillStyle=colors[0];g.globalAlpha=.06+.14*energy+.19*drop+.09*lift
+    g.fillRect(0,0,w,h);g.globalAlpha=1
     g.save()
     g.globalCompositeOperation='lighter'
     g.lineCap='round'
     // Two sheets of stage light, each made of three curling filaments.
     for(let side=0;side<2;side++){
       const sign=side?1:-1, color=colors[side]
-      const sx=x+sign*w*.42, sy=y+h*(.13+.05*Math.sin(t*.73+side))
-      flare(sx,sy,w*.39,h*.34,color,.19+.31*mid+.14*hit)
+      const sx=x+sign*w*.42, sy=y+h*(.23-.14*mid+.045*Math.sin(flow*.73+side))
+      flare(sx,sy,w*(.31+.24*beat),h*.44,color,.11+.35*mid+.21*drive+.23*drop)
       for(let i=0;i<3;i++){
-        if(compact&&i===1)continue
-        const wave=Math.sin(t*(.9+i*.16)+i+side)
+        if(compact&&i>0)break
+        const wave=Math.sin(flow*(.9+i*.16)+i+side)
         const endY=y+h*(.1+.14*wave-.07*mid+i*.067)
         const cx=x+sign*w*(.28+.04*wave)
         g.beginPath();g.moveTo(x,y)
         g.bezierCurveTo(cx,y-h*(.015+.12*mid),cx,y+h*(.26+.09*wave),x+sign*w*.6,endY)
-        g.strokeStyle=color;g.lineWidth=(20+16*low)*ui;g.globalAlpha=.045+.04*mid;g.stroke()
-        g.lineWidth=(1.1+1.9*high)*ui;g.globalAlpha=.27+.36*mid;g.stroke()
+        g.strokeStyle=color;if(!compact){g.lineWidth=(20+16*low)*ui;g.globalAlpha=.02+.08*mid;g.stroke()}
+        g.lineWidth=(1.1+1.9*high)*ui;g.globalAlpha=.08+.6*mid;g.stroke()
       }
       // A delayed slice of the song spectrum rises alongside each rail.
-      for(let i=0;i<26;i+=compact?2:1){
+      for(let i=0;i<24;i+=compact?4:2){
         const z=.032+i*.024, edge=X(side?3:0,z)+sign*w*.022
         const sample=envelope(t-i*.016,(i+side)%3)
-        const len=size*(.008+(.055+.1*z)*sample+.034*hit)
+        const len=size*(.008+(.055+.1*z)*sample+.046*drive)
         g.strokeStyle=i%4?color:colors[side+2]
         g.globalAlpha=.35+.46*sample
         g.lineWidth=(1.7+z*3.4)*ui
@@ -422,18 +504,18 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     }
     // Stars stream out of the vanishing point. Their paths never jump on hits.
     for(let i=0;i<dust.length;i+=compact?2:1){
-      const d=dust[i],u=(d.z+t*d.velocity)%1,z=u*u
+      const d=dust[i],u=(d.z+flow*d.velocity)%1,z=u*u
       const a=d.x*w*.76,b=d.y*h*.68
       if(b>0 && Math.abs(a*z)<w*(.12+.7*b*z/h))continue
       const headX=x+a*z,headY=y+b*z
       if(headY<h*.14||headY>h*.81)continue
-      const tail=z*(.025+power*.12+surge*.31+hit*.15)
-      g.globalAlpha=u*(.4+.5*high)
+      const tail=z*(.018+power*.12+drop**4*.56+drive*.19)
+      g.globalAlpha=u*(.14+.71*high+.15*drop)
       g.strokeStyle=colors[i%4];g.lineWidth=ui*(.55+u*1.6)
       g.beginPath();g.moveTo(headX,headY);g.lineTo(headX-a*tail,headY-b*tail);g.stroke()
       if(i%7===0)glint(headX,headY,(1.4+high*3)*ui,'#ffffff')
     }
-    // Pulsing solar disc, orbital arcs and an expanding halo at each streak.
+    // Pulsing solar disc, orbital arcs and waves on musical impacts.
     flare(x,y,r*3.6,r*2.1,colors[1],.40+.29*low)
     g.globalAlpha=.8
     const sun=g.createLinearGradient(0,y-r,0,y)
@@ -444,26 +526,36 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
       g.strokeStyle=colors[i];g.lineWidth=ui*(i?1.25:2.3)
       g.globalAlpha=.54+.35*power
       g.beginPath();g.arc(x,y,rad,Math.PI+.05,Math.PI*2-.05);g.stroke()
-      const a=Math.PI*(1.5+.47*Math.sin(t*(.63+i*.12)+i*2.1))
+      const a=Math.PI*(1.5+.47*Math.sin(flow*(.63+i*.12)+i*2.1))
       glint(x+rad*Math.cos(a),y+rad*Math.sin(a),ui*(2.5+3*high),'#ffffff')
     }
-    if(surge>0){
-      g.globalAlpha=surge*.65;g.lineWidth=ui*(1+4*surge);g.strokeStyle='#ffe298'
-      g.beginPath();g.arc(x,y,r+w*.62*(1-surge),0,Math.PI*2);g.stroke()
+    // Nested waves launch from the horizon and sweep past the shoulders.
+    if(drop>.65){
+      for(let k=0;k<3;k++){
+        const p=((1-drop)*4.2-k*.13)/.89
+        if(p<0||p>=1)continue
+        g.globalAlpha=(1-p)**2*.88;g.strokeStyle=colors[2-k]
+        g.lineWidth=(2+8*p)*ui
+        g.beginPath();g.ellipse(x,y,r+w*p,r+h*.72*p,0,0,Math.PI*2);g.stroke()
+      }
     }
     flare(x,y,w*.51,ui*(8+10*beat),colors[2],.72)
     g.restore()
   }
   function litRoad(ui){
     if(reduced)return
-    const tier=combo>=50?3:combo>=25?2:combo>=10?1:0
     g.save();g.globalCompositeOperation='lighter'
     for(let side=0;side<2;side++){
-      const i=side*3,color=palette[tier][side]
-      g.globalAlpha=.14+.36*bassLight
+      const i=side*3,color=colors[side]
+      g.globalAlpha=.09+.21*bassLight+.32*drive+.34*drop
       quad(i-.065,i+.065,0,1.32,color)
-      g.globalAlpha=.45+.42*attackLight
+      g.globalAlpha=.36+.42*drive+.2*drop
       quad(i-.012,i+.012,0,1.32,color)
+    }
+    if(drive>.04){
+      const z=(1-drive)**2
+      g.globalAlpha=.22*drive
+      quad(0,3,z,z+.014,colors[2])
     }
     // Energy travels back toward the horizon from the lane that was hit.
     for(const b of blooms){
@@ -492,7 +584,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     quad(0,3,0,1.34,'#060b23e8')
     quad(1,2,0,1.34,'#8378ff12')
     for(let i=0;i<4;i++){
-      const side=i===0||i===3, color=i<2?'#6deaff':'#c19aff'
+      const side=i===0||i===3, color=colors[i<2?0:1]
       if(side){
         quad(i-.085,i+.085,0,1.34,color+'18')
         quad(i-.028,i+.028,0,1.34,color+'54')
@@ -501,7 +593,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     }
     litRoad(ui)
     // Strips along the shoulders reinforce depth without accelerating notes.
-    const railPhase=(now/.37)%1
+    const railPhase=(flow/.37)%1
     for(let i=0;i<5;i++){
       const z=(i+railPhase)/4
       quad(-.105,-.08,z,z+.063,'#6deaffab')
@@ -540,7 +632,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
       }
       const depth=height/(2*h*.539), bevel=height*.061
       // Polished keycap and a trailing reflection near the strike line.
-      if(z>.52&&!reduced){
+      if(z>.52&&!reduced&&!compact){
         const trail=g.createLinearGradient(0,Y(z-.19),0,y)
         trail.addColorStop(0,tint[l]+'00');trail.addColorStop(1,tint[l]+'65')
         quad(l+.1,l+.9,z-.19,z,trail)

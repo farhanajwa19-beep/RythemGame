@@ -162,7 +162,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.9</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.10</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Current song</h2><p class="ell">${esc(cur.name)}</p>
@@ -335,9 +335,6 @@ async function start(session=null){
  if(busy||game)return
  busy=true;training=session
  const s=cur,k=recordKey()
- $('#stage').style.backgroundPosition='center '+(35+Math.random()*30)+'%'
- const tint=['#11123820','#da652531','#34137b35','#00547b40'][Math.floor(Math.random()*4)]
- $('#stage').style.backgroundImage='linear-gradient('+tint+','+tint+'), var(--art-url)'
  show('<h2>Getting ready</h2><p>Loading audio and finding the beat…</p>')
  try{
  await audio().resume()

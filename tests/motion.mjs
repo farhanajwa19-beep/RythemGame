@@ -89,3 +89,18 @@ ctx.currentTime=5;frame(5000)
 assert.ok(lights.includes(195))
 fx.stop()
 console.log('PASS: overlapping chord bursts, fade, active hold and release')
+
+// A run with slow frames sheds render work while retaining the CSS hit area.
+ctx.currentTime=0
+let sprites=0,draws=0
+globalThis.document={createElement:()=>{sprites++;return {getContext:()=>g}}}
+g.drawImage=()=>draws++
+const adaptive=play({canvas,ctx,buffer:{duration:8},difficulty:'Normal',onEnd:noop,
+  light:new Uint8Array(3200).fill(100),notes:[{t:5,l:0}]})
+assert.ok(canvas.width>390)
+for(let k=1;k<=18;k++){ctx.currentTime=k*.033;frame(k*33)}
+assert.equal(canvas.width,390)
+assert.equal(canvas.clientHeight,840)
+assert.ok(sprites>0&&draws>sprites*5)
+adaptive.stop()
+console.log('PASS: slow frame fallback and glow reuse')
