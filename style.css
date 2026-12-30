@@ -74,3 +74,14 @@ dialog{border:1px solid #ffffff25;border-radius:25px;padding:24px;background:#10
 .results p{margin:8px 0}.results .grid{margin-top:8px}.results .card{padding:8px}
 .home main{padding-bottom:6px}
 @media(max-height:590px){.home main{justify-content:flex-start}.home .summary{margin:6px 0}}
+.skin{display:flex;justify-content:flex-start;width:100%;gap:12px;padding:10px 13px;min-height:52px;background:linear-gradient(115deg,#252849ee,#121831ef);border:1px solid #a4b5ff33;border-radius:15px;font-size:14px}
+.skin small{margin-left:auto;white-space:nowrap;color:#ffe399}
+.caps{display:flex;gap:3px;transform:skew(-10deg)}
+.caps i{width:10px;height:23px;border-radius:3px;border:1px solid #ffffff80;box-shadow:0 3px #090822}
+.caps i:nth-child(2){transform:translateY(-3px)}
+.reward{font-size:13px;margin:0 0 12px;text-align:left}
+.reward>span:nth-child(2){flex:1}
+.reward span>i:only-child{width:100%;height:4px;margin-top:6px;display:block;border-radius:4px;background:linear-gradient(90deg,#6ff6ff,#e789ff var(--pct),#ffffff21 var(--pct))}
+.home main{justify-content:safe flex-end}
+.home main>*{flex-shrink:0}
+@media(max-height:670px){.home .reward{margin-bottom:6px;min-height:42px;padding:6px 10px}}

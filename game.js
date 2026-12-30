@@ -48,7 +48,7 @@ export function stageTrack(light){
 }
 
 // All transport positions use seconds in the original (1x) recording.
-export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,onProgress=()=>{},onPause,practice=false,from=0,speed=1}){
+export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offset=0,onEnd,onProgress=()=>{},onPause,practice=false,from=0,speed=1}){
   const g=canvas.getContext('2d'), length=Math.min(buffer.duration,300)
   const speedScale=practice?Math.max(.5,Math.min(1,+speed||1)):1
   const begin=practice?Math.max(0,Math.min(+from||0,length-.1)):0
@@ -72,7 +72,9 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     last[l]=i
   })
   const touch=matchMedia('(pointer: coarse)').matches
-  const tint=['#4aeaff','#ae95ff','#ff82c9'], dark=['#0066d4','#7331d6','#d61c75']
+  const tint=skin?.tint||['#4aeaff','#ae95ff','#ff82c9'], dark=skin?.dark||['#0066d4','#7331d6','#d61c75']
+  let charge=0,rush=0,shards=0,rushes=0,recordAt=-10,rushAt=-10
+  const gold='#ffdb70'
   const abort=new AbortController(), bind=(el,n,f)=>el.addEventListener(n,f,{signal:abort.signal})
   const pressed=new Map(), done=new Uint8Array(notes.length)
   let visualClock,prevStamp,roadRound=-1
@@ -101,7 +103,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
   const judge=()=>paused?position-shift*rate():(ctx.currentTime-start-delay-shift)*rate()
   const finishAt=()=>start+length/rate()
   const snapshot=(reason='')=>({
-    score,combo:bestCombo,hits,accuracy:hits+counts[4]?Math.round(sum/(hits+counts[4])*10000)/100:0,stars,
+    score,shards,rushes,combo:bestCombo,hits,accuracy:hits+counts[4]?Math.round(sum/(hits+counts[4])*10000)/100:0,stars,
     counts:counts.slice(),early,late,at:Math.max(0,Math.min(length,time())),
     crowns:Math.max(0,Math.min(round-1,3)),progress:Math.min(1,Math.max(0,time()/length)),reason
   })
@@ -189,7 +191,16 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
     if(delta<-.04)early++
     if(delta>.04)late++
     detail=minimumGrade?(notes[index].s?'INTERRUPTED':'SHORT HOLD'):a>.04?(delta<0?'EARLY ':'LATE ')+Math.round(1000*a)+' ms':combo%25===0?combo+' STREAK':''
+    if(!practice){
+      shards+=rush?2:1
+      if(rush)rush--
+      else if(grade<=1&&++charge===8){
+        charge=0;rush=12;rushes++;rushAt=ctx.currentTime
+      }
+    }
+    const previous=score
     score=roundBase+Math.round(earned*1e6/notes.length)
+    if(!practice&&best&&previous<=best&&score>best)recordAt=ctx.currentTime
     recent=ctx.currentTime;lane=notes[index].l
     label=['PERFECT+','PERFECT','GREAT','GOOD'][grade]
     feedback=['#ffe59a','#fcfcff','#63ebff','#ceaaff'][grade]
@@ -611,7 +622,19 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
       quad(i+.035,i+.965,.966,1.038,'#120833be')
       if(age<.23&&i===lane)quad(i+.02,i+.98,.63,.954,feedback+'1f')
     }
-    g.fillStyle='#76eaff33';g.fillRect(0,line-5,w,10)
+    if(rush){
+      const ageRush=ctx.currentTime-rushAt
+      if(!reduced&&ageRush<.7){
+        const z=(1-ageRush/.7)**2
+        for(let side=0;side<=3;side+=3){
+          glint(X(side,z),Y(z),ui*(8+10*z),gold)
+          quad(side-.029,side+.029,z,z+.12,'#fffacc')
+        }
+      }
+      for(let i=0;i<4;i++)quad(i-.01,i+.01,.56,1.06,'#ffc94da6')
+      flare(w/2,line,w*.85,ui*(reduced?21:20+12*drive),gold,.53)
+    }
+    g.fillStyle=rush?'#ffb73999':'#76eaff33';g.fillRect(0,line-5,w,10)
     g.fillStyle='#e8ffff';g.fillRect(0,line-1,w,2)
     let end=first
     while(end<notes.length&&notes[end].t<=now+span)end++
@@ -641,7 +664,11 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
       tile(l,z,depth,.028,bevel,dark[l])
       const fill=g.createLinearGradient(0,y-height/2,0,y+height/2)
       fill.addColorStop(0,tint[l]);fill.addColorStop(.58,dark[l]);fill.addColorStop(1,tint[l])
-      tile(l,z,depth,.028,0,fill,'#ffffffce')
+      tile(l,z,depth,.028,0,fill,rush?gold:'#ffffffce')
+      if(rush){
+        quad(l+.07,l+.93,z+depth*.72,z+depth*.88,gold)
+        if(z>.5&&!reduced)glint(x,y+height*.39,ui*(4+drive*3),'#fffbe3')
+      }
       tile(l,z,depth*.86,.095,0,'#111b531f','#ffffff47')
       quad(l+.14,l+.86,z-depth*.87,z-depth*.82,'#ffffffad')
       if(d){
@@ -688,10 +715,23 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,offset=0,onEnd,on
         g.lineTo(w/2+sign*(59*ui+extent),h*.179);g.stroke()
       }
     }
-    if(combo&&(!round||ctx.currentTime-flash>=1))
+    if(!reduced&&ctx.currentTime-rushAt<.92&&!failed&&(!round||ctx.currentTime-flash>=1)){
+      text('GOLD RUSH  ×2',w/2,h*.184,18*ui,gold)
+    }else if(combo&&(!round||ctx.currentTime-flash>=1))
       text(combo+' COMBO',w/2,h*.184,(streak?19:15+punch*2)*ui,streak?'#ffdf96':'#b8f9ff')
+    if(!practice){
+      const c=rush?gold:'#81f7ff',slots=rush?12:8
+      // Keep the meter below the judgement text and clear of falling notes.
+      const caption=rush?'GOLD RUSH  ×2   ·   '+rush+' LEFT':ctx.currentTime-recordAt<1.4?'NEW BEST!':charge+' / 8 PERFECT   ·   ◆ '+shards
+      text(caption,w/2,h*.965,12*ui,c)
+      for(let i=0;i<slots;i++){
+        g.fillStyle=i<(rush||charge)?c:'#ffffff38'
+        g.fillRect(w*.32+i*w*.36/slots,h*.974,w*.36/slots-2,3*ui)
+      }
+      if(best&&score<=best)text('BEST  '+best.toLocaleString('en'),w*.05,h*.127,10*ui,'#ffdf96','left')
+    }
     if(!touch){
-      for(let i=0;i<3;i++)text(['D','F','J'][i],X(i+.5,1),h*.976,17*ui,tint[i])
+      for(let i=0;i<3;i++)text(['D','F','J'][i],X(i+.5,1),h*.864,17*ui,tint[i])
     }
     if(!failed&&age>.31&&!hits&&!counts[4]){
       cue=touch?'TAP AT THE LINE':'D   F   J    ·    HIT AT THE LINE'

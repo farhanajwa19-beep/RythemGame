@@ -27,6 +27,7 @@ function unified(input){
    const k=key.replace(/-(Vocals|Main|Bass|Full)$/,'')
    const v=result[k]??={}
    if((r.score||0)>(v.score||0))v.accuracy=r.accuracy||0
+   v.shards=(v.shards||0)+(Number.isSafeInteger(r.shards)&&r.shards>0?r.shards:0)
    for(const n of ['tries','hits','clears'])v[n]=(v[n]||0)+(r[n]||0)
    for(const n of ['stars','crowns','combo','score'])v[n]=Math.max(v[n]||0,r[n]||0)
  }
@@ -57,7 +58,7 @@ const put=(k,id,v)=>io(k,o=>o(k).put(v,id),true)
 let saveClock=0
 function save(){
  saveClock=Math.max(saveClock+1,Date.now())
- const state={savedAt:saveClock,id:cur.id,level,offset,records,waiting,intro}
+ const state={savedAt:saveClock,id:cur.id,level,offset,equipped,records,waiting,intro}
  try{localStorage.setItem('bf-prefs',JSON.stringify(state))}catch{if(!db)toast('Storage unavailable. Export your records before closing.')}
  put('prefs','state',state).catch(()=>toast('Storage full. Export your scores.'))
 }
@@ -69,6 +70,7 @@ function apply(p){
  offset=Math.max(-250,Math.min(250,Number(p.offset)||0))
  cur=songs.find(s=>s.id===p.id)||demo
  records=unified(p.records||{});waiting=p.waiting||[]
+ equipped=Number.isInteger(p.equipped)&&skins[p.equipped]?.cost<=balance()?p.equipped:0
 }
 async function boot(){
  let latest
@@ -89,6 +91,34 @@ async function boot(){
  apply(latest)
  render()
 }
+const skins=[
+ ['Neon',0,['#4aeaff','#ae95ff','#ff82c9'],['#0066d4','#7331d6','#d61c75']],
+ ['Lagoon',24,['#77ffd1','#54e7ff','#67acff'],['#00846b','#047790','#2447be']],
+ ['Solar Flare',120,['#fff18e','#ffab52','#ff7480'],['#c57903','#cd4613','#b01858']],
+ ['Orchid',420,['#fea2f8','#cd83ff','#97aaff'],['#c00b85','#701cbc','#3f28aa']],
+ ['Supernova',1200,['#ffdc79','#ff6fb2','#5bffdb'],['#a35b00','#8719c1','#095da2']]
+].map(([name,cost,tint,dark])=>({name,cost,tint,dark}))
+let equipped=0
+const balance=()=>Object.values(records).reduce((sum,r)=>sum+(r.shards||0),0)
+function preview(s){
+ return '<span class="caps">'+s.tint.map((c,i)=>'<i style="background:linear-gradient('+c+','+s.dark[i]+')"></i>').join('')+'</span>'
+}
+let returnResults=''
+function collection(){
+ returnResults=modal.open&&modal.innerHTML.includes('center results')?modal.innerHTML:''
+ const total=balance()
+ show('<div class="split"><h2>Key skins</h2>'+circle('exitSkins','close','Close')+'</div><p>◆ '+num(total)+' shards earned across all songs. Skins unlock automatically and stay yours.</p>'+
+ skins.map((s,i)=>'<button class="skin" data-a="equip" data-n="'+i+'" '+(total<s.cost?'disabled':'')+'>'+preview(s)+s.name+'<small>'+(total<s.cost?num(s.cost-total)+' to go':equipped===i?'Equipped':'Equip')+'</small></button>').join('')+
+ '<p>Each ranked hit earns a shard. Land 8 Perfect or Perfect+ hits to start Gold Rush. The next 12 hits earn double shards.</p>')
+}
+function reward(gain=0){
+ const total=balance(),next=skins.find(s=>s.cost>total)
+ const won=skins.filter(s=>s.cost>total-gain&&s.cost<=total).at(-1)
+ const target=won||next||skins[equipped]
+ return '<button class="skin reward" data-a="skins">'+preview(target)+'<span>'+
+ (won?'Unlocked '+won.name:next?next.name+' · '+num(next.cost-total)+' to go':'All skins unlocked')+
+ '<i style="--pct:'+Math.min(100,total/Math.max(1,target.cost)*100)+'%"></i></span><small>◆ '+(gain?'+'+num(gain):num(total))+' ›</small></button>'
+}
 function render(target=page){
  page=target
  $('#app').className=page
@@ -103,8 +133,9 @@ function render(target=page){
  <div class="meta">${clock(Math.min(300,cur.duration))}<b></b>${cur.bpm?Math.round(cur.bpm)+' BPM':'Analyze on play'}<b></b>3 lanes</div>
  <div class="seg">${levels.map(l=>btn(l,l,l===level?'on':'')).join('')}</div>
  <div class="summary"><div><label>Best score</label><strong>${num(r.score)}</strong></div><div><label>${r.crowns?'Crowns':'Stars'}</label><strong class="stars">${r.crowns?'♛'.repeat(r.crowns):'★'.repeat(r.stars||0)+'☆'.repeat(3-(r.stars||0))}</strong></div></div>
+ ${reward()}
  ${btn('start',icon('play',true)+' PLAY','cta big')}
- <div class="extras">${btn('practice','Practice','')}</div>`
+ <div class="extras">${btn('practice','Practice','')}${btn('skins','Key skins','')}</div>`
 }
 function library(){
  main.innerHTML=`<div class="split libTitle"><h1>Library</h1>${btn('files',icon('plus')+' Import audio','importAudio')}</div>
@@ -162,7 +193,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.10</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.11</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Current song</h2><p class="ell">${esc(cur.name)}</p>
@@ -307,6 +338,7 @@ function launch(){
  if(!intro)return start()
  show(`<div class="tag">First play</div><h2>Follow the line</h2>
  <p>When a tile reaches the glowing line, tap anywhere in its lane. Use D, F and J on a keyboard.</p>
+ <p>Earn a shard per hit. Get 8 Perfect or Perfect+ hits for 12 double-shard hits.</p>
  <p>Tap paired tiles together. Hold long tiles to the end and swipe up on arrows. One miss ends the run.</p>
  ${btn('ready','Play now','cta')}${btn('practice','Try no-fail practice')}${btn('close','Back','')}`)
 }
@@ -348,7 +380,7 @@ async function start(session=null){
  const old=rec()
  const checkpoint=r=>{
  if(session)return
- records[k]={tries:(old.tries||0)+1,hits:(old.hits||0)+r.hits,clears:(old.clears||0)+(r.stars===3?1:0)}
+ records[k]={shards:(old.shards||0)+r.shards,tries:(old.tries||0)+1,hits:(old.hits||0)+r.hits,clears:(old.clears||0)+(r.stars===3?1:0)}
  for(const f of ['score','combo','stars','crowns'])records[k][f]=Math.max(old[f]||0,r[f])
  records[k].accuracy=old.accuracy||0
  if(r.score>(old.score||0))records[k].accuracy=r.accuracy
@@ -357,7 +389,7 @@ async function start(session=null){
  }
  close();$('#stage').hidden=false;$('#app').hidden=true
  let last=-1,previousCrowns=-1
- game=play({canvas:$('canvas'),ctx,buffer,notes,light:chart.light,difficulty:level,offset,practice:!!session,from:session?Math.min(session.from,Math.max(0,notes.at(-1).t-1.35)):0,speed:session?.speed||1,onPause:pause,
+ game=play({skin:skins[equipped],best:old.score,canvas:$('canvas'),ctx,buffer,notes,light:chart.light,difficulty:level,offset,practice:!!session,from:session?Math.min(session.from,Math.max(0,notes.at(-1).t-1.35)):0,speed:session?.speed||1,onPause:pause,
  onProgress:r=>{if(r.reason||r.stars!==last||r.crowns!==previousCrowns||paused){last=r.stars;previousCrowns=r.crowns;checkpoint(r)}},
  onEnd:r=>{
  checkpoint(r);leave()
@@ -367,9 +399,10 @@ async function start(session=null){
  show(`<div class="center results"><div class="tag">${session?'Practice complete':best?'New personal best':'Run ended'}</div>
  <h1>${num(r.score)}</h1><small class="ell">${esc(s.name)} · ${level}</small>
  <p>${esc(r.reason||'Finished')} at ${clock(session?Math.round(lastSection):lastSection)}${best?' · +'+num(r.score-(old.score||0)):''}</p>
+ ${session?'':reward(r.shards)}
  ${grid({'Accuracy':r.accuracy+'%','Combo':r.combo,'Progress':(r.stars===3?100:Math.floor(r.progress*100))+'%','Best score':num(rec().score)})}
  <div class="grades">${labels.map((l,i)=>'<div><b>'+num(r.counts?.[i])+'</b><small>'+l+'</small></div>').join('')}</div>
- <p>${num(r.early)} early · ${num(r.late)} late${session?' · Unranked':''}</p>
+ <p>${num(r.early)} early · ${num(r.late)} late${session?' · Unranked':r.rushes?' · Gold Rush ×'+r.rushes:''}</p>
  ${btn(session?'repeat':'start',session?'Practice again':'Retry','cta')}
  ${session?btn('ready','Play ranked'):btn('section','Practice from here')}
  <div class="extras">${btn('library','Library','')}${btn('close','Home','')}</div></div>`)
@@ -380,7 +413,7 @@ async function start(session=null){
 function backup(){
  const a=document.createElement('a')
  a.download='BeatFlow-scores.json'
- a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,records,level,offset})],{type:'application/json'}))
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,records,level,offset,equipped})],{type:'application/json'}))
  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
 let mode
@@ -404,7 +437,7 @@ $('#restore').onchange=async e=>{
    const retained=r.score===next.score?next.accuracy||0:0
    next.accuracy=Math.max(retained,0,Math.min(100,r.accuracy))
  }
- for(const f of ['score','stars','crowns','tries','hits','clears','combo']){
+ for(const f of ['score','stars','crowns','tries','hits','clears','shards','combo']){
  if(Number.isFinite(r[f]))next[f]=Math.max(next[f]||0,Math.min(({stars:3,crowns:3,accuracy:100})[f]||1e12,r[f]))
  }
  records[k]=next
@@ -418,6 +451,9 @@ document.addEventListener('click',e=>{
  const a=b.dataset.a,s=songs[+b.dataset.n]
  if(levels.includes(a)){level=a;save();render();return}
  switch(a){
+ case 'skins':collection();break
+ case 'exitSkins':if(returnResults)show(returnResults);else close();break
+ case 'equip':if(skins[b.dataset.n]?.cost<=balance()){equipped=+b.dataset.n;save();render();if(returnResults)show(returnResults);else{close();toast(skins[equipped].name+' equipped')}}break
  case 'timestamps':$('#timings').click();break
  case 'introSettings':introSettings();break
  case 'practice':practiceMenu();break
