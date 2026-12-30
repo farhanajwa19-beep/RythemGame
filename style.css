@@ -85,3 +85,12 @@ dialog{border:1px solid #ffffff25;border-radius:25px;padding:24px;background:#10
 .home main{justify-content:safe flex-end}
 .home main>*{flex-shrink:0}
 @media(max-height:670px){.home .reward{margin-bottom:6px;min-height:42px;padding:6px 10px}}
+.artKey{display:block;width:36px;aspect-ratio:1;border-radius:8px;border:1px solid #fff9;background:#182043 url(./skins.webp) 0 0/200% 200%;box-shadow:0 3px #040921,0 0 8px #8e95ff45}
+.art2{background-position:100% 0}.art3{background-position:0 100%}.art4{background-position:100% 100%}
+.pick{margin:7px 0;padding:5px 9px;gap:10px;text-align:left}
+.pick .caps{width:52px;justify-content:center}
+.pick .sample{position:relative;width:52px;min-height:54px;flex:none}
+.sample .artKey{width:49px}
+.sample canvas{pointer-events:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-65%);width:120px;height:76px;z-index:2}
+.pick .wear{color:#ffe399;font-size:12px;margin:0 0 0 auto}
+.pick small{color:#b3bedf;font-size:11px}

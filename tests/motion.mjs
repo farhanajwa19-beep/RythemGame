@@ -104,3 +104,30 @@ assert.equal(canvas.clientHeight,840)
 assert.ok(sprites>0&&draws>sprites*5)
 adaptive.stop()
 console.log('PASS: slow frame fallback and glow reuse')
+
+// Exercise real atlas selection and the different hit paths without a browser.
+globalThis.Image=class {complete=true;naturalWidth=384}
+const art=await import('../game.js?art')
+const signatures=new Set()
+for(let id=1;id<=4;id++){
+ const log=[]
+ const tracer=new Proxy({},{get:(_,method)=>(...args)=>{
+   assert.ok(args.every(Number.isFinite))
+   log.push(method)
+ }})
+ art.materialHit(tracer,id,60,80,120,.3)
+ assert.equal(log.filter(x=>x==='save').length,log.filter(x=>x==='restore').length)
+ signatures.add(log.join(','))
+ const regions=[]
+ g.drawImage=(img,...params)=>{if(img instanceof Image)regions.push(params.slice(0,4))}
+ ctx.currentTime=0
+ const run=art.play({canvas,ctx,skin:{id},buffer:{duration:8},difficulty:'Normal',onEnd:noop,
+  notes:[{t:1,l:1,d:1},{t:3,l:0}]})
+ ctx.currentTime=.8;frame(800)
+ assert.deepEqual(regions[0],[2+192*((id-1)%2),2+192*((id-1)>>1),188,188])
+ ctx.currentTime=1;key('keydown','KeyF');frame(1000)
+ ctx.currentTime=2;key('keyup','KeyF');frame(2000)
+ ctx.currentTime=2.15;frame(2150);run.stop()
+}
+assert.equal(signatures.size,4)
+console.log('PASS: four distinct effects, balanced canvas state, atlas regions and hold releases')

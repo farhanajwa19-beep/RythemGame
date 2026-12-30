@@ -1,4 +1,4 @@
-import {play} from './game.js'
+import {play,materialHit} from './game.js'
 import {readStarts,wordNotes,blendWords} from './words.js'
 const $=s=>document.querySelector(s), main=$('main'), modal=$('dialog')
 const paths={
@@ -97,18 +97,21 @@ const skins=[
  ['Solar Flare',120,['#fff18e','#ffab52','#ff7480'],['#c57903','#cd4613','#b01858']],
  ['Orchid',420,['#fea2f8','#cd83ff','#97aaff'],['#c00b85','#701cbc','#3f28aa']],
  ['Supernova',1200,['#ffdc79','#ff6fb2','#5bffdb'],['#a35b00','#8719c1','#095da2']]
-].map(([name,cost,tint,dark])=>({name,cost,tint,dark}))
+].map(([name,cost,tint,dark],id)=>({name,cost,tint,dark,id}))
 let equipped=0
 const balance=()=>Object.values(records).reduce((sum,r)=>sum+(r.shards||0),0)
 function preview(s){
+ if(s.id)return '<span class="artKey art'+s.id+'"></span>' 
  return '<span class="caps">'+s.tint.map((c,i)=>'<i style="background:linear-gradient('+c+','+s.dark[i]+')"></i>').join('')+'</span>'
 }
 let returnResults=''
 function collection(){
  returnResults=modal.open&&modal.innerHTML.includes('center results')?modal.innerHTML:''
  const total=balance()
- show('<div class="split"><h2>Key skins</h2>'+circle('exitSkins','close','Close')+'</div><p>◆ '+num(total)+' shards earned across all songs. Skins unlock automatically and stay yours.</p>'+
- skins.map((s,i)=>'<button class="skin" data-a="equip" data-n="'+i+'" '+(total<s.cost?'disabled':'')+'>'+preview(s)+s.name+'<small>'+(total<s.cost?num(s.cost-total)+' to go':equipped===i?'Equipped':'Equip')+'</small></button>').join('')+
+ show('<div class="split"><h2>Key skins</h2>'+circle('exitSkins','close','Close')+'</div><p>◆ '+num(total)+' shards · Tap any illustrated key to preview its effect.</p>'+
+ skins.map((s,i)=>'<div class="skin pick">'+(i?'<button class="sample" data-a="sample" data-n="'+i+'" aria-label="Preview '+s.name+'">'+preview(s)+'<canvas width="240" height="152"></canvas></button>':preview(s))+
+ '<span>'+s.name+'<small>'+['Glass glow','Wave splash','Flame burst','Petal swirl','Starburst'][i]+'</small></span>'+
+ '<button class="wear" data-a="equip" data-n="'+i+'" '+(total<s.cost?'disabled':'')+'>'+(total<s.cost?num(s.cost-total)+' to go':equipped===i?'Equipped':'Equip')+'</button></div>').join('')+
  '<p>Each ranked hit earns a shard. Land 8 Perfect or Perfect+ hits to start Gold Rush. The next 12 hits earn double shards.</p>')
 }
 function reward(gain=0){
@@ -193,7 +196,7 @@ function stats(){
 }
 
 function settings(){
- show(`<div class="split"><h2>Settings <small>BeatFlow v0.11</small></h2>${circle('close','close','Close')}</div>
+ show(`<div class="split"><h2>Settings <small>BeatFlow v0.12</small></h2>${circle('close','close','Close')}</div>
  <label>Timing · <span id="ms">${offset}</span> ms</label><input aria-label="Timing offset" id="offset" type="range" min="-250" max="250" step="5" value="${offset}"><p>Device delay is compensated when available. Move right if taps still register late. Use 0 ms to reset.</p>
  <h2>How to play</h2><p>Tap anywhere in the lane as a tile reaches the line. Hold to the end for full credit. Releasing early earns Great or Good and keeps your run going. Swipe up on arrows in Hard and Expert. A miss or wrong tap ends your run. Each clear starts a faster Encore.</p>
  <h2>Current song</h2><p class="ell">${esc(cur.name)}</p>
@@ -452,6 +455,19 @@ document.addEventListener('click',e=>{
  const a=b.dataset.a,s=songs[+b.dataset.n]
  if(levels.includes(a)){level=a;save();render();return}
  switch(a){
+ case 'sample':{
+   const el=b.querySelector('canvas'),g=el.getContext('2d'),start=performance.now()
+   const still=matchMedia('(prefers-reduced-motion: reduce)').matches
+   cancelAnimationFrame(el.animation)
+   function paint(now){
+     const p=still?.28:Math.max(0,(now-start)/720)
+     g.clearRect(0,0,240,152)
+     if(!modal.open||!el.isConnected||p>=1)return
+     materialHit(g,+b.dataset.n,120,104,120,p)
+     if(!still)el.animation=requestAnimationFrame(paint)
+   }
+   paint(start);break
+ }
  case 'skins':collection();break
  case 'exitSkins':if(returnResults)show(returnResults);else close();break
  case 'equip':if(skins[b.dataset.n]?.cost<=balance()){equipped=+b.dataset.n;save();render();if(returnResults)show(returnResults);else{close();toast(skins[equipped].name+' equipped')}}break

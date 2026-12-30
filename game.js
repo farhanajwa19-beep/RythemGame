@@ -1,3 +1,71 @@
+// One shared atlas. Only the active key face is sampled per draw.
+const atlas=typeof Image==='function'?new Image():null
+if(atlas)atlas.src='./skins.webp'
+export function materialHit(g,id,x,y,u,p,gain=1,compact=false){
+  const tau=2*Math.PI,fade=(1-p)*gain,e=1-(1-p)**3
+  g.save();g.translate(x,y);g.scale(u,u);g.lineCap='round'
+  g.globalCompositeOperation='source-over'
+  g.globalAlpha=fade
+  if(id===1){
+    // A hollow crown opens up, with ballistic droplets and trailing ripples.
+    for(let i=0;i<2;i++){
+      const r=.12+e*(.62-i*.18)
+      g.strokeStyle=i?'#adfffb':'#44daff';g.lineWidth=.023-i*.012
+      g.beginPath();g.ellipse(0,.025*i,r,r*.22,0,0,tau);g.stroke()
+    }
+    const h=.48*Math.sin(Math.PI*Math.sqrt(p)),r=.15+.39*e
+    g.beginPath();g.moveTo(-r,0)
+    g.bezierCurveTo(-r*.43,-h*.14,-r*1.25,-h,-r*1.15,-h)
+    g.quadraticCurveTo(-r*.65,-h*.2,-r*.4,-h*.67)
+    g.quadraticCurveTo(0,h*.28,r*.36,-h*.88)
+    g.quadraticCurveTo(r*.49,-h*.23,r*1.1,-h*.94)
+    g.quadraticCurveTo(r*.69,-h*.19,r,0)
+    g.fillStyle='#13bfffbc';g.fill();g.lineWidth=.018;g.strokeStyle='#ceffff';g.stroke()
+    for(let i=0;i<(compact?5:10);i++){
+      const a=i*2.4,dx=Math.cos(a)*(.19+.57*p),dy=-p*(1-p)*(1.65+Math.sin(a))-.04
+      g.fillStyle=i%2?'#e6ffff':'#5ce7ff'
+      g.beginPath();g.ellipse(dx,dy,.018,.04,dx*(1-2*p),0,tau);g.fill()
+    }
+  }else if(id===2){
+    // Nested flames bend as the plume lifts.
+    g.globalCompositeOperation='lighter'
+    for(let i=-2;i<=2;i++){
+      const a=i*.18,h=(.26+.45*Math.sin(Math.PI*(p**.6)))*(1-.21*Math.abs(i))
+      const bend=.11*Math.sin(7*p+i)
+      for(let k=0;k<2;k++){
+        const w=(k?.075:.148)*(1-p),top=-h*(1-.42*k)
+        g.fillStyle=k?'#ffce53':'#ff3913b0'
+        g.beginPath();g.moveTo(a-w,0)
+        g.bezierCurveTo(a-w*1.6,top*.55,a+bend,top*.45,a+bend*1.6,top)
+        g.quadraticCurveTo(a+w*1.5,top*.42,a+w,0);g.fill()
+      }
+      g.fillStyle='#ffe789';g.fillRect(a*1.35+bend,-h-.22*p,.016,.046)
+    }
+  }else if(id===3){
+    // Petals unfurl and drift back down on independent arcs.
+    for(let i=0;i<(compact?6:10);i++){
+      const a=i*2.4,b=.16+.55*e
+      g.save();g.translate(Math.cos(a)*b+.12*Math.sin(p*5+i)*p,-(.42+.33*Math.sin(a))*e+.38*p*p)
+      g.rotate(a+p*4);g.scale(.4+.6*Math.abs(Math.cos(a+p*4)),1)
+      g.fillStyle=i%2?'#ff89d7':'#bc80ff';g.strokeStyle='#ffe4f6';g.lineWidth=.009
+      g.beginPath();g.moveTo(0,.09);g.bezierCurveTo(-.15,-.07,-.016,-.14,0,-.08)
+      g.bezierCurveTo(.08,-.16,.11,.01,0,.09);g.fill();g.stroke();g.restore()
+    }
+  }else if(id===4){
+    g.globalCompositeOperation='lighter'
+    for(let i=0;i<2;i++){
+      g.strokeStyle=i?'#ffce68':'#8a77ff';g.lineWidth=.02
+      g.beginPath();g.ellipse(0,0,.09+.68*e,.04+.18*e,(i?1:-1)*.42,0,tau);g.stroke()
+    }
+    for(let i=0;i<(compact?6:12);i++){
+      g.rotate(compact?tau/6:tau/12)
+      const r=(.14+e*.62)*(i%2?.55:1)
+      g.fillStyle=i%2?'#65faff':'#ffe6ac';g.beginPath()
+      g.moveTo(r*.38,0);g.lineTo(r,-.017);g.lineTo(r+.065,0);g.lineTo(r,.017);g.fill()
+    }
+  }
+  g.restore()
+}
 // Read the cached 100 Hz envelopes once per run. Index by audio position so
 // practice seeks, slower playback and skipped frames land on the same cue.
 export function stageTrack(light){
@@ -73,6 +141,7 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offse
   })
   const touch=matchMedia('(pointer: coarse)').matches
   const tint=skin?.tint||['#4aeaff','#ae95ff','#ff82c9'], dark=skin?.dark||['#0066d4','#7331d6','#d61c75']
+  const material=skin?.id||0
   let charge=0,rush=0,shards=0,rushes=0,recordAt=-10,rushAt=-10
   const gold='#ffdb70'
   const abort=new AbortController(), bind=(el,n,f)=>el.addEventListener(n,f,{signal:abort.signal})
@@ -396,13 +465,17 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offse
       }
     }
     for(const b of blooms){
-      const p=(clock-b.at)/(reduced?.16:b.kind==='release'?.54:.39)
+      const p=(clock-b.at)/(reduced?.16:material?(b.kind==='release'?.65:.49):b.kind==='release'?.54:.39)
       if(p<0||p>=1)continue
       const x=X(b.l+.5,1), color=tint[b.l], ease=1-(1-p)**3
       const opacity=(1-p)**2*b.gain
       flare(x,line,unit*(.56+.39*ease),unit*.28,color,opacity*.88)
       if(reduced)continue
       flare(x,line,unit*1.18,unit*.046,color,opacity)
+      if(material){
+        materialHit(g,material,x,line,unit*(b.kind==='press'?.62:b.kind==='release'?1.13:1),p,b.gain,compact)
+        continue
+      }
       const radius=unit*(.13+ease*(b.kind==='release'?.78:.56))
       g.globalAlpha=opacity;g.lineWidth=(1+2*(1-p))*ui
       g.strokeStyle=b.grade===0?'#ffe8ad':color
@@ -662,15 +735,33 @@ export function play({canvas,ctx,buffer,notes,light,difficulty,skin,best=0,offse
       }
       tile(l,z,depth,.028,bevel*1.7,'#03051abb')
       tile(l,z,depth,.028,bevel,dark[l])
+      if(material&&atlas?.naturalWidth&&atlas.complete){
+        const id=material-1,side=atlas.naturalWidth/2
+        const edge=width+w*.26*depth
+        tile(l,z,depth,.028,0,dark[l])
+        g.save();g.clip()
+        g.drawImage(atlas,(id%2)*side+2,(id>>1)*side+2,side-4,side-4,x-edge/2,y-height/2,edge,height)
+        if(!compact&&!reduced&&z>.42){
+          const f=(flow*.54+l*.25)%1
+          g.fillStyle='#ffffff20'
+          g.fillRect(x-edge*.5,y+height*(.5-f),edge,height*.045)
+        }
+        g.restore();g.strokeStyle=rush?gold:tint[l];g.lineWidth=rush?2.8:1.8;g.stroke()
+      }else{
       const fill=g.createLinearGradient(0,y-height/2,0,y+height/2)
       fill.addColorStop(0,tint[l]);fill.addColorStop(.58,dark[l]);fill.addColorStop(1,tint[l])
       tile(l,z,depth,.028,0,fill,rush?gold:'#ffffffce')
+      }
       if(rush){
         quad(l+.07,l+.93,z+depth*.72,z+depth*.88,gold)
         if(z>.5&&!reduced)glint(x,y+height*.39,ui*(4+drive*3),'#fffbe3')
       }
       tile(l,z,depth*.86,.095,0,'#111b531f','#ffffff47')
       quad(l+.14,l+.86,z-depth*.87,z-depth*.82,'#ffffffad')
+      if(material){
+        g.fillStyle='#060d30a6'
+        g.beginPath();g.ellipse(x,y,width*(d?.36:.26),height*.26,0,0,Math.PI*2);g.fill()
+      }
       if(d){
         const remaining=Math.max(0,Math.min(1,(t+d-now)/d))
         text(now<t?'HOLD':Math.ceil(remaining*100)+'%',x,y+height*.065,Math.min(height*.18,width*.24),'#fff')
